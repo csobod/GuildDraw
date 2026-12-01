@@ -1,3 +1,9 @@
-PySide6>=6.6,<6.12   # 6.12 moves the macOS floor from 13 to 14.4; raise it by choice
+# Qt is pinned, and raised only by choice, after the number fields have been
+# looked at on the new one. 6.11.3 lays out a stylesheet's spin box wrongly:
+# the number runs to the field's frame and into its arrows. The builds took it
+# as the newest for 2.3.0, and that is what Windows and Mac users saw; every
+# release before was built with 6.11.2 (tests/test_spin_arrows.py holds the
+# layout). 6.12 moves the macOS floor from 13 to 14.4.
+PySide6==6.11.2
 ezdxf>=1.1
 shapely>=2.0

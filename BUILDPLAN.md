@@ -3558,6 +3558,25 @@ version at every release**; only `main()` starts the reminder, so a window a
 test builds never shows it. `tests/test_update_notice.py` also fails if any
 module imports something that could connect.
 
+**The Qt the builds take.** GuildModel's first builds of the night stopped at
+its test gate on Windows and on Apple Silicon, on the new number-field layout
+tests, and the tests were right: the runners had installed PySide6 6.11.3,
+this machine has 6.11.1. Qt 6.11.3 rewrote where the stylesheet layer puts a
+spin box's text field (`QStyleSheetStyle::subControlRect`, `SC_SpinBoxEditField`):
+`cutLeft = 0`, so the border and the padding on the left are dropped, and
+`cutRight = upRect.x()`, the buttons' first column. Reproduced here with
+6.11.3 installed beside the environment. The build logs give the history:
+6.11.2 for every GuildDraw build from August through 2.0.0, 6.11.3 for 2.3.0.
+So the report that began this round, number fields crowded by their arrows on
+Windows and macOS and not on Linux, was first of all this: the releases had
+been built with a newer Qt than the program is written on. `requirements.txt`
+pins `PySide6==6.11.2`, the version with months in the field;
+`tests/test_spin_arrows.py` holds the field's insets and fails on 6.11.3, so
+the pin is raised by choice, after a look. 2.3.1's first build, made with
+6.11.3 before this was known, was thrown away. **Bring the working
+environment to the pin** (`pip install -r requirements.txt`), so what is seen
+here is what ships.
+
 Version 2.3.1, `docs/RELEASE-v2.3.1.md`, the README, the user guide and the
 IT notes.
 

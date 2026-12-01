@@ -116,6 +116,12 @@ mouse wheel, and both now look the same on Windows, macOS and Linux.
   field while it waits. It ships off (*No delay*): a clicked field has the
   wheel at once; a field that was not clicked never takes it.
 - **A drop-down list is never changed by the wheel;** its open list scrolls.
+- **Number fields have their margins back.** 2.3.0 was built with Qt 6.11.3,
+  which lays out a stylesheet's number field wrongly: on Windows and macOS a
+  number ran from the edge of its field into the arrow buttons. 2.3.1 is
+  built with Qt 6.11.2 again, as every release before 2.3.0 was;
+  `requirements.txt` pins it, and `tests/test_spin_arrows.py` fails on a Qt
+  that lays the field out that way.
 - **One style and one palette on every platform.** What the stylesheet does
   not draw, Qt drew with the platform's own style and colored from the
   platform's own palette: scroll bars, disabled icons, a menu's check marks,
