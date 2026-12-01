@@ -18,6 +18,10 @@ _FILE = _DIR / "prefs.json"
 DEFAULTS: dict = {
     # Appearance
     "dark_mode":            False,
+    # The interface's typeface: "bundled" is the Noto Sans the program ships,
+    # the same on every platform; "system" is the computer's own faces, as
+    # before 2.3.1 (framedraft/ui_font.py). GuildModel keeps the same key.
+    "ui_font":              "bundled",
     # Recently opened files (most recent first)
     "recent_files":         [],
     # The folders the file dialogs last used: for designs and exports, and
@@ -31,6 +35,11 @@ DEFAULTS: dict = {
     # Explain Flatten Lens Shape before it replaces the lenses (the same box,
     # the same way back).
     "prompt_flatten_lens":  True,
+    # The reminder that a copy is old and where newer ones are published
+    # (framedraft/update_notice.py): the check box, and what *Later* wrote,
+    # {"version": ..., "until": an ISO date}. GuildModel keeps the same keys.
+    "prompt_newer_version": True,
+    "newer_version_snooze": {},
     # Forming (Preferences ▸ General): the shop's press and sheet. Every design
     # uses them, and saving writes a copy into the design for GuildModel
     # (forming.FormingSetup).
@@ -45,6 +54,11 @@ DEFAULTS: dict = {
     "toolbar_pinned":       False,
     # Tooltips shown app-wide (the ? at the foot of the toolbar)
     "tooltips":             True,
+    # How long a clicked number field or slider waits before the mouse wheel
+    # turns it, in seconds; 0 is no wait, which is what ships
+    # (framedraft/wheel_guard.py, 2026-11-30). GuildModel keeps the same
+    # setting under the same key.
+    "wheel_delay_s":        0.0,
     # Startup toggle states for toolbar buttons
     "mirror_on_startup":    True,
     "guides_on_startup":    True,

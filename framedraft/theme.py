@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from . import ui_font
+
 # The check mark a checked box shows: one file per mode, in that mode's
 # chrome.checked_ink (a stylesheet can only take an image by file).
 _CHECK_GLYPH = {False: Path(__file__).parent / "resources" / "icons" / "check-light.svg",
@@ -332,7 +334,7 @@ _QSS_TEMPLATE = """
 QMainWindow, QWidget {
     background-color: %(bg)s;
     color: %(ink)s;
-    font-family: "Inter", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+    font-family: %(font_stack)s;
     font-size: 13px;
 }
 QToolBar {
@@ -420,8 +422,11 @@ QDoubleSpinBox, QSpinBox, QLineEdit, QComboBox {
 }
 QDoubleSpinBox:focus, QSpinBox:focus, QComboBox:focus { border-color: %(focus_border)s; }
 /* The arrows of a spin box and a combo box, drawn here because the rules
-   above take the fields away from the platform style. */
-QDoubleSpinBox, QSpinBox { padding-right: 18px; }
+   above take the fields away from the platform style. GuildModel's sheet
+   carries the same rules (gui/style/theme.py); keep the two in step. No
+   padding-right on either field: Qt already takes the buttons' width off the
+   text and adds it to the size hint, and the 18 px and 20 px that stood here
+   until 2.3.1 only left that much blank beside the arrows. */
 QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
     subcontrol-origin: border; width: 16px;
     border: none; border-left: 1px solid %(border)s; background: transparent;
@@ -439,7 +444,6 @@ QAbstractSpinBox::up-arrow:disabled, QAbstractSpinBox::up-arrow:off {
 QAbstractSpinBox::down-arrow:disabled, QAbstractSpinBox::down-arrow:off {
     image: url("%(down_off_img)s");
 }
-QComboBox { padding-right: 20px; }
 QComboBox::drop-down {
     subcontrol-origin: padding; subcontrol-position: center right;
     width: 18px; border: none;
@@ -550,6 +554,51 @@ def build_hud_qss(container: str) -> str:
     )
 
 
+# The typeface. The stylesheet used to name only the faces each computer has
+# of its own (`ui_font.SYSTEM_STACK`); the program ships one, Noto Sans, and by
+# default names it first, so the interface is drawn in the same face on
+# Windows, macOS and Linux (`framedraft/ui_font.py`, Preferences ▸ Appearance ▸
+# Typeface).
+_FONTS = Path(__file__).parent / "resources" / "fonts"
+_ui_font_bundled = True
+
+
+def set_ui_font(bundled: bool) -> None:
+    """The shipped face (True) or the computer's own (False), from the
+    preferences. Takes effect at the next `apply_look`."""
+    global _ui_font_bundled
+    _ui_font_bundled = bool(bundled)
+
+
+def ui_font_bundled() -> bool:
+    return _ui_font_bundled
+
+
+def look_colors() -> dict[str, str]:
+    """What the application's palette is built from in the current mode, the
+    maker's overrides included (`framedraft/look.py`): the chrome, a field's
+    ground, the ink, a disabled control's ink, a placeholder's. They color
+    what the stylesheet leaves to Qt: scroll bars, disabled icons, a menu's
+    check marks."""
+    return {"window": color("chrome.bg"), "base": color("chrome.panel"),
+            "text": color("chrome.ink"),
+            "disabled_text": color("chrome.disabled_ink"),
+            "placeholder": color("chrome.muted")}
+
+
+def apply_look(app) -> None:
+    """Give the application its whole look: the base style every platform
+    shares, the palette of this mode, and the stylesheet. Use this wherever
+    the stylesheet alone used to be set; `framedraft/look.py` says why the
+    other two matter. (Qt is imported here and not above: the rest of this
+    module stays Qt-free.)"""
+    from . import look
+
+    if _ui_font_bundled:
+        ui_font.load(_FONTS)        # a failure leaves the sheet to its fallbacks
+    look.apply(app, look_colors(), build_qss())
+
+
 def build_qss() -> str:
     """Render the application stylesheet for the current mode + overrides."""
     ink    = color("chrome.ink")
@@ -559,6 +608,7 @@ def build_qss() -> str:
     # color; dark theme used its border color throughout. Preserve that.
     dark = is_dark()
     return _QSS_TEMPLATE % {
+        "font_stack":   ui_font.stack(_ui_font_bundled),
         "tb_pad":       "1px"  if _compact else "5px",
         "tb_minw":      "0px"  if _compact else "30px",
         "bg":           color("chrome.bg"),

@@ -16,6 +16,12 @@ from PySide6.QtWidgets import (
 
 _app = QApplication.instance() or QApplication([])
 
+# The base style the program itself runs on every platform (framedraft/look.py),
+# so a Windows or a Mac runner tests the widgets a maker there is given.
+from framedraft import look as _look  # noqa: E402
+
+_look.use_fusion(_app)
+
 
 class UnexpectedDialog(AssertionError):
     """A test reached a modal dialog that nothing had stubbed."""

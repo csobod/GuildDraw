@@ -1,4 +1,4 @@
-# GuildDraw User Guide (v2.3.0)
+# GuildDraw User Guide (v2.3.1)
 
 GuildDraw drafts eyewear in true millimeters. Everything you draw is at 1:1
 scale; the DXF you export is what the CNC cuts.
@@ -859,7 +859,34 @@ every gap, not only the first, and shows even with tooltips switched off:
 | `Esc` | Cancel tool / back to Select |
 
 Over the Properties panel or in Preferences, the mouse wheel scrolls the page;
-a number field, list or slider takes the wheel only after you click into it.
+it does not change a value the pointer passes over. To turn a value with the
+wheel, click its number field or its slider: a number field takes a blue
+outline, a slider a blue line under it, and the wheel turns that one value for
+as long as the pointer stays on it. Typing, clicking anywhere else, moving the
+pointer off the field or scrolling the panel gives the wheel back to the
+panel, and the blue goes. A drop-down list is never changed by the wheel; open
+it and pick. If you find that a click made by mistake, followed at once by a
+scroll, changes a value, give the click a delay: **Preferences ▸ General ▸
+Mouse Wheel ▸ Field select delay**, up to three seconds. The blue line then
+grows along the foot of the field while it waits, and the wheel is the field's
+once the line is whole; roll sooner and the panel scrolls. It ships at *No
+delay*. GuildModel follows the same rule and has the same setting.
+
+GuildDraw looks the same on Windows, macOS and Linux: it draws its own
+controls in its own light or dark theme on all three, in a typeface it
+carries with it (Noto Sans). If that face does not read well on your screen,
+**Preferences ▸ Appearance ▸ Typeface ▸ This computer's own** gives the
+interface back to your system's fonts. The window's title bar, the Mac's menu
+bar, the file dialogs and the order of OK and Cancel are your platform's own.
+
+**Newer versions.** GuildDraw never connects to the internet, so it cannot
+look up the newest version; it knows the date of its own release instead.
+**Help ▸ Check for a Newer Version…** opens guild.vision/software in your
+browser. When your copy is more than 45 days old, one line at the foot of the
+window says so: *Open guild.vision/software*, *Later* (it asks again in 30
+days) or *Don't remind me*. **Preferences ▸ General ▸ Prompts ▸ Remind me to
+look for a newer version** turns it off or back on.
+
 Each section of the Properties panel folds under its header: click the header
 to fold it away or open it again. The panel remembers which sections you
 folded, as GuildModel's does.

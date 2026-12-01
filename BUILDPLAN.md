@@ -3473,6 +3473,94 @@ fonts name Segoe UI, and the font picker may offer macOS's private system
 family. One window-teardown crash in ten runs of one probe, not reproduced in
 135 further teardowns.
 
+## 2.3.1 — the wheel, and one look on every platform (2026-11-30)
+
+The maker's report, from Windows and Mac users: number fields hidden by their
+arrow buttons, in GuildModel and possibly here. Not here: since 2.0 this
+stylesheet draws a spin box's arrows itself (`theme.py`), so Qt places them
+the same on every desktop; GuildModel left them to the platform style, and
+Windows 11 sets them side by side (GuildModel 2.3.2 takes this sheet's arrow
+rules and chevrons). One thing found on this side: the `padding-right` on
+the spin box (18 px) and the combo box (20 px) was room Qt already takes for
+the buttons, so each field carried that much blank beside its arrows. It is
+gone, the two sheets' arrow rules are the same, and no surface of the window
+or of Preferences moved by a pixel.
+
+**The wheel**, the maker's second request, for both apps: scrolling a panel
+must not change a value. The 2.0 guard (`_WheelGuard`, a filter on each field
+of the dock and of Preferences) gave the wheel to a field with focus, which
+left a value typed and entered open to the next roll of the wheel.
+`framedraft/wheel_guard.py` replaces it: one application-wide filter, owned
+by the main window, the same module as GuildModel's. The wheel scrolls the
+panel; a click on a number field or a slider holds it; a key, a click
+elsewhere, the pointer leaving, focus moving, or the wheel turned away lets
+go; a drop-down never turns; a field no longer takes focus from the wheel. A
+delay can stand between the click and the wheel: the `wheel_delay_s`
+preference (*Preferences ▸ General ▸ Mouse Wheel ▸ Field select delay*, 0 to
+3 s). The maker tried 0.75 s (laggy on the text fields), then 0.5 with a cue,
+then made it a setting and shipped it off (2026-12-01: jarring as a default;
+community support can point to it). A held field shows a cue the module
+paints itself: an outline round a number field, a line under a slider, and
+with a delay a line growing along the field's foot while it runs. Held by `tests/test_wheel_guard.py`, part
+of it through Qt's own delivery of a wheel event (`QTest.wheelEvent`), since
+an event a program sends does not propagate.
+
+**One look**, the maker's third: the same on Windows and a Mac as on Linux.
+An audit on Linux, rendering every surface of the window over another base
+style and a garish palette, found what the stylesheet leaves to the platform:
+scroll bars, disabled icons, a menu's check marks, the selection in a text
+field; and, unseen in a picture, everything a style decides besides (a
+field's size, a form's layout, a layout's spacing, which stylesheet code path
+Qt takes). `framedraft/look.py`, the same module as GuildModel's, makes
+Fusion the base style on every platform and builds the palette from the
+theme's tokens (`theme.look_colors`, `theme.apply_look`, which replaces every
+bare `setStyleSheet(build_qss())`). After it the audit's pictures are
+identical, pixel for pixel, over the hostile platform; `tests/test_look.py`
+keeps a small version of it. The largest difference then left was the
+typeface: the sheet asked for Inter, Segoe UI, Helvetica Neue, Arial; the
+maker's Linux has none of them and draws Noto Sans, Windows drew Segoe UI and
+a Mac Helvetica Neue.
+
+**The typeface**, the maker's choice on 2026-12-01 after that paragraph was
+written: ship one, tonight, with a switch back. Candidates were measured for
+what this interface needs: digits of one width (a value must not shift as the
+wheel turns it), the symbols the labels use, width against the layouts as
+fitted, hinting for a low-resolution Windows screen. Inter and Atkinson
+Hyperlegible have digits of unequal width unless an OpenType feature is
+turned on, which a Qt stylesheet cannot do; Inter's variable build is
+unhinted and its lines are a seventh shorter, which would tighten every row.
+IBM Plex Sans passes and is 3.5 % narrower; DejaVu Sans has every symbol and
+is 7 % wider. Noto Sans passes on all counts and is the face the layouts were
+fitted to, so the maker's own window does not change. It has none of ▸ ⚠ □ ✓
+→ and eight more; on the maker's Linux those are DejaVu Sans's, so both ship
+(`framedraft/resources/fonts`, unmodified, with their licenses) and both are
+named first in the sheet (`framedraft/ui_font.py`, the same module as
+GuildModel's). *Preferences ▸ Appearance ▸ Typeface* (`ui_font`: `bundled`
+or `system`) gives the interface back to the computer's own faces. Only the
+stylesheet's `font-family` changes: the application font, and with it the
+canvas's lettering, the prints and the PDFs, is left as it was.
+
+**A newer version, told without connecting.** The maker wanted users told of
+a new release and sent to guild.vision/software, with the least possible
+concern to a practice's IT. `docs/IT-NOTES.md` promises no network access of
+any kind, and the networking modules are left out of the bundle so the
+promise can be checked; a real check would end it. So the program asks no
+server (`framedraft/update_notice.py`, the same module as GuildModel's).
+*Help ▸ Check for a Newer Version…* hands the fixed address to the operating
+system for the user's browser, with `#app=guilddraw&version=2.3.1` after it:
+a fragment is not sent to the server, and the page's own script can read it
+to say which version is current (the website's part, the maker's to add). A
+copy 45 days old shows one line at the foot of the window, *Open
+guild.vision/software*, *Later* (30 days), *Don't remind me*
+(`prompt_newer_version` in Preferences ▸ General ▸ Prompts). It goes by
+`__release_date__` in `framedraft/__init__.py`, **which is set with the
+version at every release**; only `main()` starts the reminder, so a window a
+test builds never shows it. `tests/test_update_notice.py` also fails if any
+module imports something that could connect.
+
+Version 2.3.1, `docs/RELEASE-v2.3.1.md`, the README, the user guide and the
+IT notes.
+
 # Security hardening
 
 > **2026-06-17.** Prompted by makers relaying that their IT/AV tools flag "funny

@@ -8,9 +8,18 @@ nothing else.
 Built with Python + PySide6 (Qt 6). Scene units are true millimeters (1 scene
 unit = 1 mm) end to end: what you draw is what gets cut.
 
-**Status: v2.3.0 — stable.** All drafting features are complete and tested,
+**Status: v2.3.1 — stable.** All drafting features are complete and tested,
 and the full hardware round-trip is proven: physical frames have been cut on
-GuildModel from GuildDraw-exported DXF. The 2.3 round shows the frame after
+GuildModel from GuildDraw-exported DXF. The 2.3.1 update is about the mouse
+wheel and about looking the same everywhere: the wheel scrolls the Properties
+panel and Preferences and changes no value it passes over, not even a field
+left with focus; click a number field or a slider and a blue outline shows
+the wheel is its own, and Preferences can put a delay between the two. GuildDraw now draws the
+same controls in the same colors on Windows, macOS and Linux, as GuildModel
+2.3.2 does, in a typeface that ships with the program; and it can tell you
+when your copy is old, without ever connecting to the internet (see *New in
+2.3.1*). The 2.3
+round shows the frame after
 the press: **View Formed** draws the front head-on as forming will leave it
 and the temple with its tip bend, a **Forming** group sets the base curve,
 the face form and the bridge projection (and travels to GuildModel), the
@@ -80,6 +89,59 @@ files (see *New in 1.0*).
 - **Clean DXF out**: R2000 SPLINE entities (exact Bézier → B-spline, never
   flattened), strict layer vocabulary, per-workspace validation, and batch
   export of all four workspaces in one go.
+
+## New in 2.3.1
+
+GuildDraw 2.3.1 ships beside GuildModel 2.3.2. Both follow one rule for the
+mouse wheel, and both now look the same on Windows, macOS and Linux.
+
+- **The mouse wheel scrolls; it does not change a value it passes over.**
+  Over the Properties panel and in Preferences, a number field, a slider or a
+  drop-down list under the pointer leaves the wheel to the panel. Since 2.0 a
+  field took the wheel only once it had focus, which left one case: a value
+  typed and entered kept focus, and rolling the wheel to move on, with the
+  pointer still on the field, ran the value away and pushed an undo step per
+  notch.
+- **To turn a value with the wheel,** click its number field or its slider:
+  a number field takes a blue outline, a slider a blue line under it, and the
+  wheel turns that one value for as long as the pointer stays on it. A held
+  slider at the end of its travel keeps the wheel and does not hand it to the
+  panel.
+- **Typing, clicking anywhere else, moving the pointer off the field or
+  scrolling the panel** gives the wheel back to the panel, and the cue goes.
+- **A delay, for whoever wants one:** *Preferences ▸ General ▸ Mouse Wheel ▸
+  Field select delay* puts a wait of up to three seconds between the click
+  and the wheel, so that a click made by mistake, followed at once by a
+  scroll, changes nothing. The blue line then grows along the foot of the
+  field while it waits. It ships off (*No delay*): a clicked field has the
+  wheel at once; a field that was not clicked never takes it.
+- **A drop-down list is never changed by the wheel;** its open list scrolls.
+- **One style and one palette on every platform.** What the stylesheet does
+  not draw, Qt drew with the platform's own style and colored from the
+  platform's own palette: scroll bars, disabled icons, a menu's check marks,
+  the selection in a text field, and with them the size a field asks for and
+  the spacing of a dialog. GuildDraw runs on Qt's Fusion style on Windows,
+  macOS and Linux now, with a palette built from its own theme (your own
+  colors from Preferences ▸ Appearance included), so the Linux window is the
+  picture of the other two. Selected text in a field is blue, the blue of the
+  wheel's cue. The title bar, the Mac's menu bar, the file dialogs and the
+  order of OK and Cancel stay each platform's own.
+- **One typeface on every platform.** The interface was drawn in whatever
+  each computer had: Segoe UI on Windows, Helvetica Neue on a Mac, Noto Sans
+  on the Linux it was designed on. GuildDraw now carries Noto Sans, and
+  DejaVu Sans for the symbols it lacks (▸ ⚠ □ ✓ →), so every label, number
+  and symbol is the same shape and width everywhere. Its digits are all one
+  width, so a number does not shift as the wheel turns it. *Preferences ▸
+  Appearance ▸ Typeface ▸ This computer's own* gives the interface back to
+  your system's faces if Noto Sans does not read well on your screen.
+- **A newer version, told without connecting.** GuildDraw makes no network
+  connection of any kind, and that has not changed: it does not ask a server
+  what the newest version is. *Help ▸ Check for a Newer Version…* opens
+  guild.vision/software in your own browser. A copy more than 45 days old
+  says so in one line at the foot of the window, with *Open
+  guild.vision/software*, *Later* and *Don't remind me*; it goes by the date
+  of its own release, so it tells you the copy's age, not that a newer one
+  exists. *Preferences ▸ General ▸ Prompts* turns the reminder off or on.
 
 ## New in 2.3
 
@@ -830,3 +892,9 @@ against the host's system libraries.
 GuildDraw is free software, released under the **GNU General Public License,
 version 3.0** — see [LICENSE](LICENSE) for the full text. A production of the
 Guild of American Spectacle Makers.
+
+The interface is set in two typefaces that ship with the program,
+unmodified: **Noto Sans** (Copyright 2022 The Noto Project Authors, SIL Open
+Font License 1.1) and, for symbols, **DejaVu Sans** (Copyright 2003
+Bitstream, Inc.; DejaVu changes in the public domain). Their license texts
+are beside them in `framedraft/resources/fonts/`.

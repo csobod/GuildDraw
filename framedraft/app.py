@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QAbstractSpinBox,
 )
 from PySide6.QtCore import (
-    Qt, QByteArray, QEvent, QObject, QPointF, QSize, QTimer, Signal, QRect, QRectF,
+    Qt, QByteArray, QEvent, QPointF, QSize, QTimer, Signal, QRect, QRectF,
     QPoint,
 )
 from PySide6.QtGui import (
@@ -1844,33 +1844,6 @@ def _run_modal(dlg) -> int:
     return result
 
 
-class _WheelGuard(QObject):
-    """Installed on the spin boxes, combos and sliders of a scrolling panel:
-    the wheel changes one only once it has focus, and otherwise scrolls the
-    panel. Scrolling the Guides tab with the pointer over A (width) resized a
-    locked lens and pushed an undo step per notch; over Frontal angle it
-    changed the saved design."""
-
-    def eventFilter(self, obj, event):  # noqa: N802 (Qt)
-        if event.type() == QEvent.Type.Wheel and not obj.hasFocus():
-            event.ignore()          # unaccepted, it goes on to the scroll area
-            return True
-        return False
-
-    def guard(self, root: QWidget) -> None:
-        from PySide6.QtWidgets import QAbstractSlider, QAbstractSpinBox, QScrollBar
-        for w in root.findChildren(QWidget):
-            # Never a scroll bar (a QAbstractSlider too): a scroll area hands
-            # it the wheel by sendEvent, which does not propagate, so guarding
-            # one stopped every panel and list from scrolling at all.
-            if isinstance(w, QScrollBar):
-                continue
-            if isinstance(w, (QAbstractSpinBox, QComboBox, QAbstractSlider)):
-                # Wheel focus would hand the widget focus on the first notch.
-                w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-                w.installEventFilter(self)
-
-
 class KeyCaptureEdit(QLineEdit):
     """QLineEdit that records the next key press as a hotkey string instead of inserting text."""
 
@@ -2112,6 +2085,28 @@ class SettingsDialog(QDialog):
         draw_form.addRow("Default line weight:", self._weight_spin)
         gen_lay.addWidget(draw_box)
 
+        # The mouse wheel (framedraft/wheel_guard.py): how long a clicked
+        # field waits before the wheel turns it. GuildModel has the same
+        # setting.
+        from . import wheel_guard
+        wheel_box  = QGroupBox("Mouse Wheel")
+        wheel_form = QFormLayout(wheel_box)
+        self._wheel_delay = _spinbox(
+            0.0, wheel_guard.MAX_DELAY_SECONDS, 0.1,
+            wheel_guard.clamp_delay(prefs.get(wheel_guard.PREF_KEY)),
+            suffix=" s", decimals=2)
+        self._wheel_delay.setSpecialValueText("No delay")
+        self._wheel_delay.setToolTip(
+            "The mouse wheel scrolls a panel and never changes a value it only\n"
+            "passes over. Click a number field or a slider, and the wheel turns\n"
+            "that one value while the pointer stays on it.\n"
+            "With no delay, the click takes the field at once. Set a delay to\n"
+            "keep a click made by mistake, followed at once by a scroll, from\n"
+            "changing anything: a line then grows along the field while it\n"
+            "waits, and once the line is whole the wheel is the field's.")
+        wheel_form.addRow("Field select delay:", self._wheel_delay)
+        gen_lay.addWidget(wheel_box)
+
         # Two columns: the drawing aids, then the Frame Front's guides.
         start_box  = QGroupBox("On for New Designs")
         start_grid = QGridLayout(start_box)
@@ -2277,6 +2272,14 @@ class SettingsDialog(QDialog):
             "Asked when the Forming group's button replaces the drawn lenses "
             "with their flattened shapes.")
         prompt_form.addRow(self._prompt_flatten_chk)
+        self._prompt_newer_chk = QCheckBox("Remind me to look for a newer version")
+        self._prompt_newer_chk.setChecked(bool(prefs.get("prompt_newer_version", True)))
+        self._prompt_newer_chk.setToolTip(
+            "Once a copy is 45 days old, a line at the foot of the window says so "
+            "and points to guild.vision/software. GuildDraw never connects to the "
+            "internet: it goes by the date of its own release, and the page opens "
+            "in your browser.")
+        prompt_form.addRow(self._prompt_newer_chk)
         gen_lay.addWidget(prompt_box)
 
         # The copies of stored images unpacked from opened designs. Cleared
@@ -2320,6 +2323,21 @@ class SettingsDialog(QDialog):
             "Less padding and slightly smaller icons on the toolbar, for "
             "more drawing room.")
         mode_form.addRow(self._compact_check)
+        # The typeface (framedraft/ui_font.py): the one the program ships, or
+        # the computer's own. GuildModel has the same setting.
+        from . import ui_font
+        self._font_combo = QComboBox()
+        self._font_combo.addItem(
+            f"{ui_font.FAMILY} (the same on every computer)", ui_font.BUNDLED)
+        self._font_combo.addItem("This computer's own", ui_font.SYSTEM)
+        self._font_combo.setCurrentIndex(
+            0 if ui_font.wants_bundled(prefs.get(ui_font.PREF_KEY)) else 1)
+        self._font_combo.setToolTip(
+            "The face the whole interface is drawn in.\n"
+            "Noto Sans comes with the program, so GuildDraw and GuildModel look\n"
+            "the same on Windows, macOS and Linux. If it does not read well on\n"
+            "your screen, choose this computer's own.")
+        mode_form.addRow("Typeface:", self._font_combo)
         ap_lay.addWidget(mode_box)
 
         vp = prefs.get("viewport") or {}
@@ -2791,13 +2809,13 @@ class SettingsDialog(QDialog):
 
         self._check_conflicts()
 
-        # A typed number settles when the typing is done, as in GuildModel;
-        # and the wheel scrolls the tab unless a field has focus.
+        # A typed number settles when the typing is done, as in GuildModel.
+        # The wheel scrolls the tab and turns no field that is not held: that
+        # is the application's rule, the main window's guard
+        # (framedraft/wheel_guard.py).
         from PySide6.QtWidgets import QAbstractSpinBox
         for box in self.findChildren(QAbstractSpinBox):
             box.setKeyboardTracking(False)
-        self._wheel_guard = _WheelGuard(self)
-        self._wheel_guard.guard(tabs)
 
         # Open at the size the maker left it, else at the content's own size,
         # within the screen (see _initial_size).
@@ -3034,6 +3052,8 @@ class SettingsDialog(QDialog):
         }
         return {
             "dark_mode":            self._dark_check.isChecked(),
+            "ui_font":              self._font_combo.currentData(),
+            "wheel_delay_s":        round(self._wheel_delay.value(), 2),
             "theme":                self._collect_theme(),
             "viewport": {
                 "preset":    self._vp_choices[self._vp_combo.currentIndex()][0],
@@ -3070,6 +3090,7 @@ class SettingsDialog(QDialog):
             "inlay_fill_opacity_pct": int(self._inlay_opacity_spin.value()),
             "prompt_store_image":   self._prompt_store_chk.isChecked(),
             "prompt_flatten_lens":  self._prompt_flatten_chk.isChecked(),
+            "prompt_newer_version": self._prompt_newer_chk.isChecked(),
             "forming": {
                 "tooling_index":      self._tooling_index_spin.value(),
                 "sheet_thickness_mm": self._sheet_spin.value(),
@@ -3315,13 +3336,22 @@ class MainWindow(QMainWindow):
                              _vp_prefs.get("custom_bg"))
         theme.set_dot_radius(self._prefs.get("dot_radius_px", 4))
         theme.set_compact(self._prefs.get("compact_toolbar", False))
-        QApplication.instance().setStyleSheet(theme.build_qss())
+        from . import ui_font
+        theme.set_ui_font(ui_font.wants_bundled(self._prefs.get(ui_font.PREF_KEY)))
+        theme.apply_look(QApplication.instance())
         # Tooltips: wrapped to a readable width app-wide, and off altogether
         # when the maker says so — the ? at the foot of the toolbar
         # (framedraft/tooltips.py; GuildModel's, shared).
         self._tooltip_filter = TooltipFilter(
             enabled=bool(self._prefs.get("tooltips", True)), parent=self)
         QApplication.instance().installEventFilter(self._tooltip_filter)
+        # The wheel scrolls a panel; it turns a value only after a click and a
+        # rest, in every tab, panel and dialog (framedraft/wheel_guard.py;
+        # GuildModel's, shared).
+        from .wheel_guard import PREF_KEY as _WHEEL_KEY, WheelGuard
+        self._wheel_guard = WheelGuard(
+            QApplication.instance(), parent=self,
+            delay_seconds=self._prefs.get(_WHEEL_KEY))
 
         # ── Global (non-workspace) state ──────────────────────────────────
         self._dark_mode            = self._prefs["dark_mode"]
@@ -5260,8 +5290,6 @@ class MainWindow(QMainWindow):
         # Room for the canvas beside the dock: at the old minimum it was
         # 110 px wide next to a 350 px panel.
         self.setMinimumWidth(max(self._prop_dock.minimumWidth() + 480, 820))
-        self._wheel_guard = _WheelGuard(self)
-        self._wheel_guard.guard(tabs)
         self._set_fold_state(self._prefs.get("dock_folds"))
         self._prop_dock.setWidget(tabs)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self._prop_dock)
@@ -7769,6 +7797,16 @@ class MainWindow(QMainWindow):
         self._act_prefs.setShortcut(QKeySequence("Ctrl+,"))
 
         help_menu = mb.addMenu("&Help")
+        # A newer version: the page in the maker's browser, and a reminder by
+        # this copy's age. The program asks no server
+        # (framedraft/update_notice.py).
+        from . import __release_date__
+        from .update_notice import NewerVersionNotice
+        self._newer_version = NewerVersionNotice(
+            self, "GuildDraw", __version__, __release_date__,
+            lambda: self._prefs, lambda: _prefs_mod.save(self._prefs))
+        self._act_newer_version = self._newer_version.add_help_action(help_menu)
+        help_menu.addSeparator()
         self._act_about = help_menu.addAction("&About GuildDraw", self._on_about)
 
     def _on_about(self):
@@ -10284,6 +10322,7 @@ class MainWindow(QMainWindow):
         old_inlay_opacity  = self._default_inlay_fill_opacity()
         old_prefs = dict(self._prefs)
         self._prefs.update(p)   # dialog is the sole writer of startup defaults
+        self._wheel_guard.set_delay(self._prefs.get("wheel_delay_s"))
 
         # Theme + appearance first, so a mode toggle (or the explicit refresh
         # below) repaints with the new tokens in one pass. set_overrides
@@ -10294,6 +10333,8 @@ class MainWindow(QMainWindow):
         theme.apply_viewport(vp["preset"], vp.get("custom_bg"))
         theme.set_dot_radius(p["dot_radius_px"])
         theme.set_compact(p["compact_toolbar"])
+        from . import ui_font
+        theme.set_ui_font(ui_font.wants_bundled(p.get(ui_font.PREF_KEY)))
         # The dots on show take the new size now, not at the next selection.
         for ws in self._workspaces:
             ws.edit_tool.refresh_for_selection()
@@ -14492,7 +14533,7 @@ class MainWindow(QMainWindow):
         """Re-render everything that resolves theme colors — call after the
         mode, a viewport preset, or any token override changes."""
         dark = self._dark_mode
-        QApplication.instance().setStyleSheet(theme.build_qss())
+        theme.apply_look(QApplication.instance())
         _tb_px = theme.toolbar_icon_px()
         self._toolbar.setIconSize(QSize(_tb_px, _tb_px))
         bg = theme.color("canvas.bg")
@@ -14594,7 +14635,7 @@ def main():
     app.setApplicationName("GuildDraw")
     app.setApplicationDisplayName("GuildDraw")
     app.setOrganizationName("Guild of American Spectacle Makers")
-    app.setStyleSheet(theme.build_qss())
+    theme.apply_look(app)
 
     # Show the loading splash before building the (slower) main window, so the
     # maker sees the app is starting and doesn't re-launch a second copy.
@@ -14604,6 +14645,7 @@ def main():
     win = MainWindow()
     win.show()
     splash.finish(win)   # dismiss once the window is up
+    win._newer_version.start()   # the reminder by age; it asks no server
     # Open a project passed on the command line (e.g. double-clicking a
     # .gdraw/.svg via the installed file association) — after the recovery
     # offer, not before: on its 400 ms timer the offer used to find the slot

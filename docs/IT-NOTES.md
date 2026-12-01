@@ -13,13 +13,29 @@ is public, so every claim below can be verified directly.
   sockets, no HTTP, no update checks, no telemetry, no crash reporting.
   The Qt networking modules (`QtNetwork`, `QtWebEngine*`, `QtWebSockets`)
   are explicitly *excluded* from the application bundle, so the capability
-  is not merely unused, it is not shipped.
+  is not merely unused, it is not shipped. A test in the suite
+  (`tests/test_update_notice.py`) fails if any module of the program
+  imports one that could connect.
+- **It does not check for updates; it knows its own age.** Since 2.3.1
+  GuildDraw can tell the user that a newer version may be out, and it does
+  so without connecting. Each release carries the date it was released. A
+  copy more than 45 days old shows one line at the foot of the window
+  saying so (Preferences ▸ General ▸ Prompts turns it off), and *Help ▸
+  Check for a Newer Version…* hands the fixed address
+  `https://guild.vision/software` to the operating system, which opens it
+  in the user's own browser, under whatever web filtering is in place. The
+  address is a constant in the program; nothing read from a file or a
+  server can change it. The user's version follows the address after a `#`,
+  a part browsers keep to themselves and do not send to the server.
 - **No background processes or persistence.** GuildDraw installs no
   services, scheduled tasks, drivers, or startup (Run-key) entries. Nothing
   runs unless the user launches the app, and nothing survives closing it.
-- **No shell or subprocess execution.** The app never launches other
-  programs — not even its companions GuildModel and GuildSend, which are
-  opened by the user, never by GuildDraw.
+- **No shell or subprocess execution.** The app starts no process and runs
+  no command — not even its companions GuildModel and GuildSend, which are
+  opened by the user, never by GuildDraw. In two places, each on a click,
+  it asks the operating system to open something in the user's default
+  program: the download page above, and the output folder after *Catalog
+  PDFs for a Folder* (the *Open Folder* button).
 - **No dynamic code execution.** No `eval`/`exec`, no `pickle`/`marshal`
   deserialization of user files. Documents are plain ZIP/XML/JSON/DXF data
   parsed with size caps (checked against the ZIP directory before any member
@@ -29,6 +45,14 @@ is public, so every claim below can be verified directly.
 - **No system-wide changes.** The installer is per-user (no admin rights,
   no HKLM). Its only registry writes are the per-user (HKCU) entries for
   the optional `.gdraw` file association, removed on uninstall.
+
+## What ships beside the code
+
+- Two typefaces, unmodified, so the interface is drawn alike on Windows,
+  macOS and Linux: Noto Sans (SIL Open Font License 1.1) and DejaVu Sans
+  (its own permissive license), with their license texts, in
+  `framedraft/resources/fonts/`. They are registered for this program only
+  while it runs; nothing is installed into the system's fonts.
 
 ## What GuildDraw writes to disk
 
@@ -91,4 +115,5 @@ expected noise pattern.
   then PyInstaller, then Inno Setup — the same path every release uses.
 - Runtime check: the app holds no listening ports and makes no outbound
   connections (verify with `netstat`/Process Monitor while drawing,
-  saving, and exporting).
+  saving, and exporting). *Help ▸ Check for a Newer Version…* is the one
+  action after which a connection appears, and it is the browser's.
