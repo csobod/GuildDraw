@@ -9,13 +9,16 @@ is public, so every claim below can be verified directly.
 
 ## What GuildDraw does NOT do
 
-- **No network access of any kind.** There is no networking code — no
-  sockets, no HTTP, no update checks, no telemetry, no crash reporting.
-  The Qt networking modules (`QtNetwork`, `QtWebEngine*`, `QtWebSockets`)
-  are explicitly *excluded* from the application bundle, so the capability
-  is not merely unused, it is not shipped. A test in the suite
-  (`tests/test_update_notice.py`) fails if any module of the program
-  imports one that could connect.
+- **No network access of any kind.** GuildDraw's own code has no
+  networking in it: no sockets, no HTTP, no update checks, no telemetry,
+  no crash reporting. A test in the suite (`tests/test_update_notice.py`)
+  fails if any module of the program imports one that could connect. The
+  Python bindings to Qt's networking (`QtNetwork`, `QtWebEngine*`,
+  `QtWebSockets`) are explicitly *excluded* from the application bundle,
+  so the program has no way to call it. A scan of the installed folder
+  still finds network libraries that came along as dependencies of Qt and
+  of Python; they are listed under "What ships beside the code", and
+  nothing uses them to connect.
 - **It does not check for updates; it knows its own age.** Since 2.3.1
   GuildDraw can tell the user that a newer version may be out, and it does
   so without connecting. Each release carries the date it was released. A
@@ -53,6 +56,20 @@ is public, so every claim below can be verified directly.
   (its own permissive license), with their license texts, in
   `framedraft/resources/fonts/`. They are registered for this program only
   while it runs; nothing is installed into the system's fonts.
+- Network libraries that GuildDraw does not use to connect. The packaging
+  tool copies a library whenever another file in the bundle is linked
+  against it, so these are present in the installed folder, and their
+  presence is not use:
+  - **Qt's network library** (`Qt6Network.dll` on Windows, `QtNetwork` on
+    a Mac). Qt's own PDF and QML libraries are linked against it. The
+    Python binding that would let GuildDraw call it is the one excluded
+    above, and it is absent.
+  - **OpenSSL** (`libssl`, `libcrypto`) with Python's `_ssl` and `_socket`
+    modules. They are parts of Python's standard library; Python's hashing
+    (`_hashlib`) is linked against `libcrypto`.
+
+  The runtime check under "Verifying for yourself" is the proof: the
+  running program listens on no port and makes no outbound connection.
 
 ## What GuildDraw writes to disk
 
@@ -109,7 +126,7 @@ expected noise pattern.
 
 - Source: <https://github.com/csobod/GuildDraw> — the app code is in
   `framedraft/`, the bundle definition (including the excluded Qt network
-  modules) in `build_common.py`, the installer in
+  bindings) in `build_common.py`, the installer in
   `installer/GuildDraw.iss`.
 - Build reproducibility: `scripts/build_release.ps1` runs the test suite,
   then PyInstaller, then Inno Setup — the same path every release uses.
