@@ -27,6 +27,16 @@ Two modes:
 
 All distances are millimeters (scene units). Endpoints are interpolated
 exactly (a fit always passes through the first and last input point).
+
+The inner loops (the chord parameters, the least-squares solve, the Newton
+step and the error of a span), the corner search and the budget's measure work
+on numpy arrays (2.3.2; the efficiency report's D6); a short span stays plain
+Python, which is quicker there. Each sample is worked out with the same
+operations in the same order as the loops were, and every sum is added in
+order (``np.cumsum``), so a fit comes out as it did, but for a distance or an
+angle that may differ in its last bit (``np.hypot`` for ``math.hypot``,
+``np.arctan2`` for ``math.atan2``). Where two samples tie for the worst to
+that bit, a split can land one sample over.
 """
 
 from __future__ import annotations
@@ -34,6 +44,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from typing import List, Sequence, Tuple
+
+import numpy as np
 
 from .document import Curve, SplineNode, ControlPoint, Layer
 
@@ -67,14 +79,13 @@ class FitResult:
 
 
 # ---------------------------------------------------------------------------
-# Tiny 2-vector helpers ((x, y) tuples — no numpy dependency, interactive use)
+# Tiny 2-vector helpers ((x, y) tuples, for the few points worked one by one)
 # ---------------------------------------------------------------------------
 
 def _add(a: Pt, b: Pt) -> Pt:   return (a[0] + b[0], a[1] + b[1])
 def _sub(a: Pt, b: Pt) -> Pt:   return (a[0] - b[0], a[1] - b[1])
 def _scale(a: Pt, s: float) -> Pt: return (a[0] * s, a[1] * s)
 def _dot(a: Pt, b: Pt) -> float:   return a[0] * b[0] + a[1] * b[1]
-def _norm(a: Pt) -> float:      return math.hypot(a[0], a[1])
 def _dist(a: Pt, b: Pt) -> float:  return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
@@ -85,9 +96,17 @@ def _unit(a: Pt) -> Pt:
     return (a[0] / L, a[1] / L)
 
 
-def _angle_between(v1: Pt, v2: Pt) -> float:
-    """Unsigned turn angle (radians) from v1 to v2."""
-    return abs(math.atan2(v1[0] * v2[1] - v1[1] * v2[0], _dot(v1, v2)))
+def _pt(row) -> Pt:
+    """A row of a points array as an (x, y) tuple of Python floats: what
+    leaves the engine is plain floats, never numpy's."""
+    return (float(row[0]), float(row[1]))
+
+
+def _totals(rows: np.ndarray) -> list:
+    """The sum of each row of *rows*, its values added one after another as a
+    Python loop adds them (``np.sum`` adds in pairs, which rounds
+    differently)."""
+    return np.cumsum(rows, axis=1)[:, -1].tolist()
 
 
 # ---------------------------------------------------------------------------
@@ -113,12 +132,64 @@ def _bez1(b: Sequence[Pt], u: float) -> Pt:
     return (v*b[0][0] + u*b[1][0], v*b[0][1] + u*b[1][1])
 
 
+# The same three for an array of parameters: the same operations in the same
+# order, an array of x and an array of y.
+
+def _bez3_at(b: Sequence[Pt], u: np.ndarray):
+    v = 1.0 - u
+    b0, b1, b2, b3 = v*v*v, 3*v*v*u, 3*v*u*u, u*u*u
+    return (b0*b[0][0] + b1*b[1][0] + b2*b[2][0] + b3*b[3][0],
+            b0*b[0][1] + b1*b[1][1] + b2*b[2][1] + b3*b[3][1])
+
+
+def _bez2_at(b: Sequence[Pt], u: np.ndarray):
+    v = 1.0 - u
+    b0, b1, b2 = v*v, 2*v*u, u*u
+    return (b0*b[0][0] + b1*b[1][0] + b2*b[2][0],
+            b0*b[0][1] + b1*b[1][1] + b2*b[2][1])
+
+
+def _bez1_at(b: Sequence[Pt], u: np.ndarray):
+    v = 1.0 - u
+    return (v*b[0][0] + u*b[1][0], v*b[0][1] + u*b[1][1])
+
+
 # ---------------------------------------------------------------------------
 # Schneider primitives
+#
+# A span of samples comes in one of two forms, and each primitive works either:
+# an (n, 2) numpy array, one sample a row, or a list of (x, y) tuples. numpy
+# pays a few microseconds a call whatever the length, so a short span (fewer
+# than _ARRAY_MIN_POINTS samples, as between the corners of an outline) is
+# quicker as plain Python; _fit_span hands a span on as a list once it is that
+# short. Both forms do the same arithmetic in the same order.
 # ---------------------------------------------------------------------------
 
-def _chord_param(pts: List[Pt]) -> List[float]:
+#: Spans this long and longer are worked as arrays (2.3.2, measured: below
+#: about this length the plain loops are the quicker).
+_ARRAY_MIN_POINTS = 24
+
+
+def _as_span(pts):
+    """*pts* in the form its length calls for (see above)."""
+    if len(pts) >= _ARRAY_MIN_POINTS:
+        return pts if isinstance(pts, np.ndarray) else (
+            np.asarray(pts, dtype=float).reshape(-1, 2))
+    return [tuple(p) for p in pts.tolist()] if isinstance(pts, np.ndarray) else pts
+
+
+def _chord_param(pts):
     """Chord-length parameter values in [0, 1] for the point sequence."""
+    if isinstance(pts, np.ndarray):
+        n = len(pts)
+        u = np.zeros(max(n, 1))
+        if n > 1:
+            np.cumsum(np.hypot(pts[1:, 0] - pts[:-1, 0], pts[1:, 1] - pts[:-1, 1]),
+                      out=u[1:])
+        total = float(u[-1])
+        if total <= 0.0:
+            return np.arange(n) / (n - 1) if n > 1 else np.zeros(1)
+        return u / total
     u = [0.0]
     for i in range(1, len(pts)):
         u.append(u[-1] + _dist(pts[i], pts[i - 1]))
@@ -132,19 +203,26 @@ def _chord_param(pts: List[Pt]) -> List[float]:
 def _two_point_cubic(p0: Pt, p1: Pt, t1: Pt, t2: Pt) -> List[Pt]:
     """Wu/Barsky heuristic: with only two samples, put handles one third of
     the chord along the prescribed tangents."""
+    p0, p1 = _pt(p0), _pt(p1)
     d = _dist(p0, p1) / 3.0
     return [p0, _add(p0, _scale(t1, d)), _add(p1, _scale(t2, d)), p1]
 
 
-def _generate_bezier(pts: List[Pt], u: List[float], t1: Pt, t2: Pt,
-                     crossed_ok: bool = False) -> List[Pt]:
-    """Least-squares fit of one cubic to *pts* at parameters *u*, with the
-    endpoints pinned to pts[0]/pts[-1] and the handle directions fixed to the
-    unit tangents t1 (from the start) and t2 (into the end). *crossed_ok*
-    keeps handles that cross (see below): budget mode cannot split the span,
-    and there a crossed pair is often the best one cubic can do (four
-    library rebuilds within 0.5 mm came out 0.5 to 1.2 mm worse without it)."""
-    p0, p3 = pts[0], pts[-1]
+def _least_squares_sums(pts, u, t1: Pt, t2: Pt, p0: Pt, p3: Pt):
+    """The five sums of the least-squares solve (c00, c01, c11, x0, x1)."""
+    if isinstance(pts, np.ndarray):
+        v = 1.0 - u
+        b1 = 3 * u * v * v
+        b2 = 3 * u * u * v
+        a0x, a0y = t1[0] * b1, t1[1] * b1
+        a1x, a1y = t2[0] * b2, t2[1] * b2
+        b01, b23 = v * v * v + b1, b2 + u * u * u
+        tmpx = pts[:, 0] - (p0[0] * b01 + p3[0] * b23)
+        tmpy = pts[:, 1] - (p0[1] * b01 + p3[1] * b23)
+        terms = np.array((a0x * a0x + a0y * a0y, a0x * a1x + a0y * a1y,
+                          a1x * a1x + a1y * a1y, a0x * tmpx + a0y * tmpy,
+                          a1x * tmpx + a1y * tmpy))
+        return tuple(_totals(terms))
     c00 = c01 = c11 = x0 = x1 = 0.0
     for i, ui in enumerate(u):
         v = 1.0 - ui
@@ -162,6 +240,19 @@ def _generate_bezier(pts: List[Pt], u: List[float], t1: Pt, t2: Pt,
         tmp = _sub(pts[i], base)
         x0 += _dot(a0, tmp)
         x1 += _dot(a1, tmp)
+    return c00, c01, c11, x0, x1
+
+
+def _generate_bezier(pts, u, t1: Pt, t2: Pt,
+                     crossed_ok: bool = False) -> List[Pt]:
+    """Least-squares fit of one cubic to *pts* at parameters *u*, with the
+    endpoints pinned to pts[0]/pts[-1] and the handle directions fixed to the
+    unit tangents t1 (from the start) and t2 (into the end). *crossed_ok*
+    keeps handles that cross (see below): budget mode cannot split the span,
+    and there a crossed pair is often the best one cubic can do (four
+    library rebuilds within 0.5 mm came out 0.5 to 1.2 mm worse without it)."""
+    p0, p3 = _pt(pts[0]), _pt(pts[-1])
+    c00, c01, c11, x0, x1 = _least_squares_sums(pts, u, t1, t2, p0, p3)
 
     det = c00 * c11 - c01 * c01
     seg_len = _dist(p0, p3)
@@ -195,12 +286,21 @@ def _generate_bezier(pts: List[Pt], u: List[float], t1: Pt, t2: Pt,
             _add(p3, _scale(t2, alpha_r)), p3]
 
 
-def _newton(bez: List[Pt], p: Pt, u: float) -> float:
+def _curve_at(pts, bez: List[Pt], u):
+    """The cubic's points at the samples' parameters, in the span's form: the
+    error and the next Newton step both start from them."""
+    if isinstance(pts, np.ndarray):
+        return _bez3_at(bez, u)
+    return [_bez3(bez, ui) for ui in u]
+
+
+def _newton(bez: List[Pt], p: Pt, u: float, qu: Pt | None = None) -> float:
     """One Newton–Raphson step toward the parameter whose curve point is
-    nearest to *p*."""
+    nearest to *p*; *qu* is that curve point at *u*, when it is known."""
     q1 = [_scale(_sub(bez[i + 1], bez[i]), 3.0) for i in range(3)]
     q2 = [_scale(_sub(q1[i + 1], q1[i]), 2.0) for i in range(2)]
-    qu = _bez3(bez, u)
+    if qu is None:
+        qu = _bez3(bez, u)
     d = _sub(qu, p)
     q1u = _bez2(q1, u)
     q2u = _bez1(q2, u)
@@ -211,67 +311,100 @@ def _newton(bez: List[Pt], p: Pt, u: float) -> float:
     return u - num / den
 
 
-def _reparameterize(bez: List[Pt], pts: List[Pt], u: List[float]) -> List[float]:
-    return [_newton(bez, pts[i], u[i]) for i in range(len(pts))]
+def _reparameterize(bez: List[Pt], pts, u, at=None):
+    """One Newton–Raphson step for every sample (_newton, for a whole span);
+    *at* is _curve_at(pts, bez, u), when it is known."""
+    if at is None:
+        at = _curve_at(pts, bez, u)
+    if not isinstance(pts, np.ndarray):
+        return [_newton(bez, pts[i], u[i], at[i]) for i in range(len(pts))]
+    q1 = [_scale(_sub(bez[i + 1], bez[i]), 3.0) for i in range(3)]
+    q2 = [_scale(_sub(q1[i + 1], q1[i]), 2.0) for i in range(2)]
+    qx, qy = at
+    dx, dy = qx - pts[:, 0], qy - pts[:, 1]
+    q1x, q1y = _bez2_at(q1, u)
+    q2x, q2y = _bez1_at(q2, u)
+    num = dx * q1x + dy * q1y
+    den = (q1x * q1x + q1y * q1y) + (dx * q2x + dy * q2y)
+    flat = np.abs(den) < 1e-12                  # no step where the slope is flat
+    return np.where(flat, u, u - num / np.where(flat, 1.0, den))
 
 
-def _max_error(pts: List[Pt], bez: List[Pt], u: List[float]) -> Tuple[float, int]:
+def _max_error(pts, bez: List[Pt], u, at=None) -> Tuple[float, int]:
     """Maximum distance (mm) from a sample to the fitted cubic, and the index
-    of that worst sample (clamped to a strictly interior split point)."""
+    of that worst sample (clamped to a strictly interior split point). *at*
+    is _curve_at(pts, bez, u), when it is known."""
+    if at is None:
+        at = _curve_at(pts, bez, u)
     worst = 0.0
     split = len(pts) // 2
-    for i in range(len(pts)):
-        d = _dist(_bez3(bez, u[i]), pts[i])
-        if d > worst:
-            worst, split = d, i
+    if isinstance(pts, np.ndarray):
+        qx, qy = at
+        # fmax: a distance that is not a number is never the worst, as in the
+        # loop below; argmax takes the first of equals, as the loop does
+        d = np.fmax(np.hypot(qx - pts[:, 0], qy - pts[:, 1]), 0.0)
+        i = int(np.argmax(d))
+        if d[i] > worst:
+            worst, split = float(d[i]), i
+    else:
+        for i in range(len(pts)):
+            d = _dist(at[i], pts[i])
+            if d > worst:
+                worst, split = d, i
     split = max(1, min(len(pts) - 2, split))
     return worst, split
 
 
-def _fit_span(pts: List[Pt], t1: Pt, t2: Pt, tol: float) -> List[List[Pt]]:
+def _fit_span(pts, t1: Pt, t2: Pt, tol: float) -> List[List[Pt]]:
     """Schneider recursive fit of one span with prescribed end tangents.
 
     Internal splits reuse a shared center tangent, so every join created here
-    is G1-smooth. Returns an ordered list of cubics."""
+    is G1-smooth. Returns an ordered list of cubics. A long span is worked as
+    one array, each split handing its halves on as views of it, and a short
+    one as a list (_as_span)."""
     out: List[List[Pt]] = []
 
-    def rec(span: List[Pt], a: Pt, b: Pt, depth: int) -> None:
+    def rec(span, a: Pt, b: Pt, depth: int) -> None:
         if len(span) < 2:
             return
         if len(span) == 2:
             out.append(_two_point_cubic(span[0], span[1], a, b))
             return
+        span = _as_span(span)
         u = _chord_param(span)
         bez = _generate_bezier(span, u, a, b)
-        err, split = _max_error(span, bez, u)
+        at = _curve_at(span, bez, u)
+        err, split = _max_error(span, bez, u, at)
         if err <= tol:
             out.append(bez)
             return
         if err <= tol * _REPARAM_FACTOR:
             for _ in range(_REPARAM_ITERS):
-                u = _reparameterize(bez, span, u)
+                u = _reparameterize(bez, span, u, at)
                 bez = _generate_bezier(span, u, a, b)
-                err, split = _max_error(span, bez, u)
+                at = _curve_at(span, bez, u)
+                err, split = _max_error(span, bez, u, at)
                 if err <= tol:
                     out.append(bez)
                     return
         if depth >= _MAX_SPLIT_DEPTH:
             out.append(bez)   # best effort — stop runaway recursion
             return
-        center = _unit(_sub(span[split - 1], span[split + 1]))
+        center = _unit(_sub(_pt(span[split - 1]), _pt(span[split + 1])))
         if center == (0.0, 0.0):
-            center = _unit(_sub(span[split], span[split + 1]))
+            center = _unit(_sub(_pt(span[split]), _pt(span[split + 1])))
         rec(span[:split + 1], a, center, depth + 1)
         rec(span[split:], _scale(center, -1.0), b, depth + 1)
 
-    rec(pts, t1, t2, 0)
+    rec(_as_span(pts), t1, t2, 0)
     return out
 
 
-def _fit_single_cubic(span: List[Pt], t1: Pt, t2: Pt) -> List[Pt]:
+def _fit_single_cubic(span, t1: Pt, t2: Pt) -> List[Pt]:
     """Fit exactly one cubic (no splitting) — the budget-mode primitive."""
     if len(span) <= 2:
         return _two_point_cubic(span[0], span[-1], t1, t2)
+    span = _as_span(span)
     u = _chord_param(span)
     bez = _generate_bezier(span, u, t1, t2, crossed_ok=True)
     for _ in range(_REPARAM_ITERS):
@@ -393,22 +526,26 @@ def _max_deviation(curve: Curve, points: List[Pt]) -> float:
 # ---------------------------------------------------------------------------
 
 def _detect_corners(pts: List[Pt], closed: bool, angle_deg: float) -> List[int]:
+    """The indices where the polyline turns by more than *angle_deg*: every
+    point of a closed one, the inner points of an open one. A point with a
+    neighbor on top of it turns by nothing."""
     n = len(pts)
     if n < 3:
         return []
     thresh = math.radians(angle_deg)
-    corners: List[int] = []
-    idxs = range(n) if closed else range(1, n - 1)
-    for i in idxs:
-        prev = pts[(i - 1) % n]
-        cur  = pts[i]
-        nxt  = pts[(i + 1) % n]
-        v1, v2 = _sub(cur, prev), _sub(nxt, cur)
-        if _norm(v1) < 1e-9 or _norm(v2) < 1e-9:
-            continue
-        if _angle_between(v1, v2) > thresh:
-            corners.append(i)
-    return corners
+    p = np.asarray(pts, dtype=float)
+    if closed:
+        prev, cur, nxt = np.roll(p, 1, axis=0), p, np.roll(p, -1, axis=0)
+        first = 0
+    else:
+        prev, cur, nxt = p[:-2], p[1:-1], p[2:]
+        first = 1
+    v1x, v1y = cur[:, 0] - prev[:, 0], cur[:, 1] - prev[:, 1]
+    v2x, v2y = nxt[:, 0] - cur[:, 0], nxt[:, 1] - cur[:, 1]
+    turn = np.abs(np.arctan2(v1x * v2y - v1y * v2x, v1x * v2x + v1y * v2y))
+    keep = ((np.hypot(v1x, v1y) >= 1e-9) & (np.hypot(v2x, v2y) >= 1e-9)
+            & (turn > thresh))
+    return (np.flatnonzero(keep) + first).tolist()
 
 
 def _boundary_tangent(pts: List[Pt], i: int, closed: bool) -> Pt:
@@ -451,25 +588,27 @@ def _fit_between_corners(pts: List[Pt], boundaries: List[int],
 def _cumulative_measure(pts: List[Pt], blend: float = 0.6) -> List[float]:
     """Cumulative arc length blended with cumulative turning, so knots placed
     at equal increments cluster where the curve bends."""
-    n = len(pts)
-    arc = [0.0]
-    for i in range(1, n):
-        arc.append(arc[-1] + _dist(pts[i], pts[i - 1]))
-    turn = [0.0] * n
-    total_turn = 0.0
-    for i in range(1, n - 1):
-        v1, v2 = _sub(pts[i], pts[i - 1]), _sub(pts[i + 1], pts[i])
-        a = (_angle_between(v1, v2)
-             if _norm(v1) > 1e-9 and _norm(v2) > 1e-9 else 0.0)
-        total_turn += a
-        turn[i] = turn[i - 1] + a
-    if n >= 2:
-        turn[n - 1] = turn[n - 2]
-    total_arc = arc[-1]
+    p = np.asarray(pts, dtype=float).reshape(-1, 2)
+    n = len(p)
+    arc = np.zeros(max(n, 1))
+    if n > 1:
+        np.cumsum(np.hypot(p[1:, 0] - p[:-1, 0], p[1:, 1] - p[:-1, 1]),
+                  out=arc[1:])
+    turn = np.zeros(max(n, 1))
+    if n > 2:
+        v1x, v1y = p[1:-1, 0] - p[:-2, 0], p[1:-1, 1] - p[:-2, 1]
+        v2x, v2y = p[2:, 0] - p[1:-1, 0], p[2:, 1] - p[1:-1, 1]
+        a = np.abs(np.arctan2(v1x * v2y - v1y * v2x, v1x * v2x + v1y * v2y))
+        a = np.where((np.hypot(v1x, v1y) > 1e-9) & (np.hypot(v2x, v2y) > 1e-9),
+                     a, 0.0)
+        np.cumsum(a, out=turn[1:-1])
+        turn[-1] = turn[-2]
+    total_turn = float(turn[-1])        # the turns added in order, as turn's are
+    total_arc = float(arc[-1])
     if total_turn <= 1e-9 or total_arc <= 0.0:
-        return arc
+        return arc.tolist()
     k = blend * total_arc / total_turn
-    return [arc[i] + k * turn[i] for i in range(n)]
+    return (arc + k * turn).tolist()
 
 
 def _equal_measure_indices(measure: List[float], count: int) -> List[int]:
@@ -544,9 +683,14 @@ def _fit_budget(pts: List[Pt], n_nodes: int, closed: bool,
 def _prep(points: Sequence[Pt], closed: bool) -> List[Pt]:
     pts = [(float(p[0]), float(p[1])) for p in points]
     out = [pts[0]] if pts else []
-    for p in pts[1:]:
-        if _dist(p, out[-1]) > _DEDUP_EPS_MM:
-            out.append(p)
+    a = np.asarray(pts, dtype=float).reshape(-1, 2)
+    if len(a) > 1 and bool(np.all(np.hypot(a[1:, 0] - a[:-1, 0],
+                                           a[1:, 1] - a[:-1, 1]) > _DEDUP_EPS_MM)):
+        out = pts                   # no point on its predecessor: nothing merges
+    else:
+        for p in pts[1:]:
+            if _dist(p, out[-1]) > _DEDUP_EPS_MM:
+                out.append(p)
     if closed and len(out) >= 2 and _dist(out[0], out[-1]) <= _DEDUP_EPS_MM:
         out.pop()   # drop a duplicated seam point; closure is implicit
     return out

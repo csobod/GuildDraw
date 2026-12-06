@@ -1053,3 +1053,168 @@ def test_the_flatten_box_is_gone_once_answered(win, monkeypatch):
     QApplication.processEvents()
     win._act_dark.trigger()
     QApplication.processEvents()
+
+
+# ── a drag tick maps again only what moved (the 2.3.2 efficiency hunt) ─────
+
+def _engraved_temple(win, n=6):
+    """A temple with *n* small ENGRAVING circles along it, View Formed on."""
+    ws = _temple(win)
+    for k in range(n):
+        ws.add_curve(circle(20.0 + 18.0 * k, 0.0, 1.5, layer=Layer.ENGRAVING))
+    win._act_formed.trigger()
+    _settle(win)
+    return ws
+
+
+def _flattened(monkeypatch):
+    """The curves the view flattens from here on, in order."""
+    import framedraft.forming as forming
+    seen, real = [], forming.flatten_for_view
+
+    def counting(curve, *a, **k):
+        seen.append(curve)
+        return real(curve, *a, **k)
+    monkeypatch.setattr(forming, "flatten_for_view", counting)
+    return seen
+
+
+def _bent_paths(win, ws):
+    """The overlay's paths worked out from nothing: each visible curve
+    through the temple's bend, in the drawing's order."""
+    from framedraft.canvas.formed import _path_of
+    from framedraft.forming import flatten_for_view
+    tb = win._tip_bend(ws)
+    return [_path_of([tb.map_points(flatten_for_view(c))]) for c in ws.doc_curves
+            if ws.scene.is_layer_visible(c.layer)]
+
+
+def _painted_order(ws):
+    """The overlay's items as the scene stacks them, the lowest first. (A
+    scene with no index lists ``items()`` in no order; a query by area
+    sorts.)"""
+    from PySide6.QtCore import Qt
+    mine = set(map(id, ws.scene.formed._items))
+    area = ws.scene.itemsBoundingRect().adjusted(-10, -10, 10, 10)
+    return [i for i in ws.scene.items(area, Qt.ItemSelectionMode.IntersectsItemBoundingRect,
+                                      Qt.SortOrder.AscendingOrder) if id(i) in mine]
+
+
+def test_a_moved_curve_is_bent_again_and_the_others_are_kept(win, monkeypatch):
+    """Every drag tick flattened, bent and re-made every overlay item: 50 ms
+    a tick on an engraved temple of 380 curves."""
+    ws = _engraved_temple(win)
+    items = list(ws.scene.formed._items)
+    assert len(items) == 7
+    seen = _flattened(monkeypatch)
+    moved = ws.doc_curves[3]
+    moved.nodes[0].x += 4.0
+    ws.scene.refresh_curve(moved)
+    win._refresh_measurements()
+    _settle(win)
+    engraved = [c for c in seen if c.layer == Layer.ENGRAVING]
+    assert engraved == [moved]
+    now = ws.scene.formed._items
+    assert [a is b for a, b in zip(now, items, strict=True)] == [
+        True, True, True, False, True, True, True]
+    assert ws.scene.formed.paths() == _bent_paths(win, ws)
+    # The new item is stacked where the old one was, under the later ones.
+    assert _painted_order(ws) == now
+
+
+def test_a_changed_bend_bends_every_curve_again(win, monkeypatch):
+    ws = _engraved_temple(win)
+    seen = _flattened(monkeypatch)
+    ws.tip_bend.drop_angle_deg = 30.0
+    win._refresh_formed()
+    assert sum(c.layer == Layer.ENGRAVING for c in seen) == 6
+    assert ws.scene.formed.paths() == _bent_paths(win, ws)
+    # The tip node moved: the bend is measured from the outline's length.
+    seen.clear()
+    outline = ws.doc_curves[0]
+    outline.nodes[1].x = outline.nodes[2].x = 150.0
+    ws.scene.refresh_curve(outline)
+    win._refresh_formed()
+    assert sum(c.layer == Layer.ENGRAVING for c in seen) == 6
+    assert ws.scene.formed.paths() == _bent_paths(win, ws)
+
+
+def test_a_new_pen_or_a_removed_curve_is_painted_at_once(win):
+    ws = _engraved_temple(win)
+    items = list(ws.scene.formed._items)
+    c = ws.doc_curves[2]
+    c.line_weight = 3.0
+    ws.scene.refresh_curve(c)
+    win._refresh_formed()
+    now = ws.scene.formed._items
+    assert now[2] is not items[2] and now[2].pen().widthF() == 3.0
+    assert now[1] is items[1] and now[3] is items[3]
+    ws.remove_curve(ws.doc_curves[4])
+    win._refresh_formed()
+    assert len(ws.scene.formed) == 6
+    assert ws.scene.formed.paths() == _bent_paths(win, ws)
+    assert _painted_order(ws) == ws.scene.formed._items
+    # A layer hidden and shown again paints its curves again.
+    ws.scene.set_layer_visible(Layer.ENGRAVING, False)
+    win._refresh_formed()
+    assert len(ws.scene.formed) == 1
+    ws.scene.set_layer_visible(Layer.ENGRAVING, True)
+    win._refresh_formed()
+    assert ws.scene.formed.paths() == _bent_paths(win, ws)
+    assert _painted_order(ws) == ws.scene.formed._items
+
+
+def test_a_text_is_outlined_again_only_when_it_changes(win, monkeypatch):
+    import framedraft.textpath as textpath
+    ws = _temple(win)
+    ws.add_curve(circle(30.0, 0.0, 1.5, layer=Layer.ENGRAVING))
+    ws.add_text(TextObject(text="GUILD", family="DejaVu Sans", size_mm=4.0,
+                           anchor_x=100.0, anchor_y=1.5, layer=Layer.ENGRAVING))
+    win._act_formed.trigger()
+    _settle(win)
+    text_item = ws.scene.formed._items[-1]
+    outlined, real = [], textpath.text_outline_path
+
+    def counting(t, *a, **k):
+        outlined.append(t)
+        return real(t, *a, **k)
+    monkeypatch.setattr(textpath, "text_outline_path", counting)
+    c = ws.doc_curves[1]
+    c.nodes[0].x += 3.0
+    ws.scene.refresh_curve(c)
+    win._refresh_formed()
+    assert outlined == [] and ws.scene.formed._items[-1] is text_item
+    ws.doc_texts[0].text = "GUILD 2"
+    win._refresh_formed()
+    assert outlined == [ws.doc_texts[0]]
+    assert ws.scene.formed._items[-1] is not text_item
+    assert (ws.scene.formed.paths()[-1].boundingRect().width()
+            > text_item.path().boundingRect().width())
+
+
+def test_the_front_keeps_its_lenses_while_another_curve_moves(win, monkeypatch):
+    ws = _front(win)
+    ws.add_curve(circle(0.0, 30.0, 2.0, layer=Layer.REF))
+    ws.add_curve(circle(0.0, -30.0, 2.0, layer=Layer.REF))
+    win._press_combo.setCurrentIndex(3)
+    win._act_formed.trigger()
+    _settle(win)
+    items = list(ws.scene.formed._items)
+    assert len(items) == 5
+    seen = _flattened(monkeypatch)
+    ref = ws.doc_curves[3]
+    ref.nodes[0].y += 2.0
+    ws.scene.refresh_curve(ref)
+    win._refresh_formed()
+    assert [c for c in seen if c.layer == Layer.REF] == [ref]
+    now = ws.scene.formed._items
+    assert [a is b for a, b in zip(now, items, strict=True)] == [
+        True, True, True, False, True]
+    # A lens moved moves the bridge: every curve is formed again.
+    seen.clear()
+    lens = ws.doc_curves[1]
+    lens.nodes[0].x -= 1.0
+    ws.scene.refresh_curve(lens)
+    win._refresh_formed()
+    assert sum(c.layer == Layer.REF for c in seen) == 2
+    assert not any(a is b for a, b in zip(ws.scene.formed._items, now, strict=True))

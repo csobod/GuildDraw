@@ -34,6 +34,11 @@ command produces, and what a mirrored INSERT hands back) are first converted to
 WCS so they land where the CAD file shows them.  Unsupported entity types (3D
 polylines, meshes, text, hatches…) are counted and reported, never silently
 dropped.
+
+A straight polyline comes in vertex for vertex. One of DENSE_VERTICES vertices
+or more is a curve another program sampled point by point (a lens, a tracer's
+export); the window offers to fit it (dense_polylines, fit_dense_polyline;
+2.3.2), as the OMA import fits a trace. import_dxf itself never does.
 """
 from __future__ import annotations
 
@@ -75,6 +80,24 @@ _MAX_VISITS = 200_000
 # temples laid out beside it. Until 2.0.1 it ran from 1 mm to 2 m, and a
 # 50 mm lens in a file stamped inches came in 1.27 m across.
 _PLAUSIBLE_MM = (3.0, 300.0)
+# A straight polyline of this many vertices or more is offered the fit (2.3.2):
+# the count at which GuildDraw already calls a curve dense (the Offset tool
+# suggests Rebuild past 200 nodes). A polyline drawn by hand rarely has a
+# hundred; a curve sampled by another program has hundreds or thousands, and
+# every drag, fill and measurement on it pays for each.
+DENSE_VERTICES = 200
+# The fit's guarantee (mm), both ways: every vertex this close to the fitted
+# curve, every point of the fitted curve this close to the polyline. The same
+# 0.01 mm as a spline fitted at import.
+POLYLINE_FIT_MM = 0.01
+# The fit is tried at the guarantee itself first, for the fewest nodes, then
+# tightened by this factor, at most this many times, while the check fails.
+_POLYLINE_FIT_TIGHTEN = 0.7
+_POLYLINE_FIT_TRIES = 3
+# A run between vertices longer than this (mm) is sampled along its length
+# for the fit, so a long straight side is seen as straight, not only at its
+# two ends.
+_POLYLINE_FIT_STEP_MM = 0.5
 
 
 def _sn(x: float, y: float) -> SplineNode:
@@ -656,3 +679,86 @@ def import_dxf(
             + ", ".join(f"{k}×{v}" for k, v in sorted(unsupported.items()))
         )
     return curves, notes
+
+
+# ---------------------------------------------------------------------------
+# Dense polylines: the fit the window offers (2.3.2)
+# ---------------------------------------------------------------------------
+
+def dense_polylines(curves) -> list[Curve]:
+    """The curves among *curves* (as import_dxf returns them, in millimeters)
+    that are straight polylines of DENSE_VERTICES vertices or more. Only a
+    polyline makes a line curve of that many nodes; a LINE is two. A bulged
+    polyline comes in as a spline whose arcs are exact, and is not offered."""
+    return [c for c in curves if c.kind == "line" and len(c.nodes) >= DENSE_VERTICES]
+
+
+def _along(pts: list, closed: bool, step: float) -> list:
+    """*pts* with each run between vertices longer than *step* sampled along
+    its length, so the fit sees a long straight side as straight and not
+    only at its ends."""
+    seq = pts + [pts[0]] if closed else pts
+    out = []
+    for a, b in zip(seq, seq[1:], strict=False):
+        out.append(a)
+        k = int(math.dist(a, b) // step)
+        for j in range(1, k + 1):
+            f = j / (k + 1)
+            out.append((a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f))
+    if not closed:
+        out.append(seq[-1])
+    return out
+
+
+def _farthest_mm(curve: Curve, pts: list, closed: bool) -> float:
+    """The farther of: a vertex of the polyline *pts* from *curve*, and a point
+    of *curve* (64 to a segment) from the polyline. The fit measures only the
+    first, and only at its samples; the guarantee is both."""
+    import numpy as np
+    import shapely
+
+    from ..geometry import sample_curve
+
+    def nearest(points, line) -> float:
+        line = np.asarray(line, dtype=float)
+        segs = shapely.linestrings(np.stack([line[:-1], line[1:]], axis=1))
+        _i, dist = shapely.STRtree(segs).query_nearest(
+            shapely.points(np.asarray(points, dtype=float)),
+            return_distance=True, all_matches=False)
+        return float(dist.max())
+
+    on_curve = [(x, y) for x, y, _t in sample_curve(curve, 64)]
+    polyline = pts + [pts[0]] if closed else pts
+    return max(nearest(pts, on_curve), nearest(on_curve, polyline))
+
+
+def fit_dense_polyline(c: Curve) -> Curve | None:
+    """The straight polyline *c* (millimeters) as a cubic spline of the fewest
+    nodes that keep POLYLINE_FIT_MM both ways (_farthest_mm), or None when no
+    fit keeps it with fewer nodes than *c* has vertices: tracer noise larger
+    than the guarantee, or every vertex a corner. *c* is left as it was.
+
+    The fit is tried at the guarantee itself first, then tighter: its own
+    measure is from the samples to the curve only, and coordinates rounded to
+    a hundredth of a millimeter can leave the curve between samples a few
+    microns past it."""
+    from ..fitting import fit_curve
+    pts = [(float(n.x), float(n.y)) for n in c.nodes]
+    if c.closed and len(pts) > 2 and math.dist(pts[0], pts[-1]) < _SEAM_MM:
+        pts = pts[:-1]
+    if len(pts) < 3:
+        return None
+    samples = _along(pts, c.closed, _POLYLINE_FIT_STEP_MM)
+    tol = POLYLINE_FIT_MM
+    for _ in range(_POLYLINE_FIT_TRIES):
+        fitted = fit_curve(samples, tol_mm=tol, closed=c.closed, layer=c.layer,
+                           line_weight=c.line_weight).curve
+        if not 2 <= len(fitted.nodes) < len(pts):
+            return None                    # a tighter fit only adds nodes
+        if _farthest_mm(fitted, pts, c.closed) <= POLYLINE_FIT_MM:
+            fitted.mirrored = c.mirrored
+            fitted.group_id = c.group_id
+            fitted.component_kind = c.component_kind
+            return fitted
+        tol *= _POLYLINE_FIT_TIGHTEN
+    return None

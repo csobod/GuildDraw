@@ -9,7 +9,9 @@ from PySide6.QtGui import QFont, QFontMetrics, QHelpEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton, QToolButton, QToolTip
 
-from framedraft.tooltips import LINE_CHARS, TooltipFilter, format_tooltip
+import framedraft.tooltips as tooltips_mod
+from framedraft.tooltips import (LINE_CHARS, TooltipFilter, WrappedTips,
+                                 format_tooltip)
 
 LONG = ("Temple Copy: send a mirrored copy of this temple's content into the other "
         "temple workspace (R to L or L to R). Asks for confirmation, because it "
@@ -57,6 +59,53 @@ def test_hand_wrapped_tips_reflow_but_paragraphs_colons_and_bullets_hold():
     assert format_tooltip("<b>rich</b>", fm) == "<b>rich</b>"
     assert format_tooltip("", fm) == ""
     assert format_tooltip(LONG, None) == LONG
+
+
+def _count_wraps(monkeypatch) -> list:
+    wraps = []
+    real = tooltips_mod._wrap_paragraph
+    monkeypatch.setattr(tooltips_mod, "_wrap_paragraph",
+                        lambda text, fm, width: wraps.append(text) or real(text, fm, width))
+    return wraps
+
+
+def test_a_tip_wrapped_once_is_remembered_and_comes_back_the_same(monkeypatch):
+    """A panel that sets the same tips on its rows at every rebuild measured
+    them word by word each time. Remembered by the text, the line length and
+    the font, a tip is wrapped once, and what comes back is what
+    `format_tooltip` gives."""
+    wraps = _count_wraps(monkeypatch)
+    fm = QFontMetrics(QToolTip.font())
+    tips = WrappedTips()
+    first = tips.format(LONG, fm)
+    assert first == format_tooltip(LONG, fm) and "\n" in first
+    wraps.clear()
+    for _ in range(5):
+        # the metrics made afresh each time, as a rebuild makes them
+        assert tips.format(LONG, QFontMetrics(QToolTip.font())) == first
+    assert wraps == []
+    # another line length is another wrap
+    narrow = tips.format(LONG, fm, 30)
+    assert narrow == format_tooltip(LONG, fm, 30) != first
+    assert tips.format(LONG, fm) == first
+    # rich text and the empty tip pass through, as in format_tooltip
+    assert tips.format("<b>rich</b>", fm) == "<b>rich</b>" and tips.format("", fm) == ""
+    assert tips.format(LONG, None) == LONG
+
+
+def test_another_font_wraps_the_remembered_tips_again(monkeypatch):
+    wraps = _count_wraps(monkeypatch)
+    small = QFontMetrics(QToolTip.font())
+    font = QFont(QToolTip.font())
+    font.setPointSizeF(font.pointSizeF() * 2)
+    big = QFontMetrics(font)
+    tips = WrappedTips()
+    a = tips.format(LONG, small)
+    wraps.clear()
+    b = tips.format(LONG, big)
+    assert wraps and b == format_tooltip(LONG, big)
+    wraps.clear()
+    assert tips.format(LONG, small) == a == format_tooltip(LONG, small)
 
 
 def test_the_filter_shows_a_narrow_tip_and_swallows_when_off():
@@ -164,3 +213,30 @@ def test_a_saved_off_starts_the_window_with_tips_off(tmp_path, monkeypatch):
         w._dirty = False
         w.close()
         w.deleteLater()
+
+
+def test_the_layers_panel_wraps_its_tips_once(win, monkeypatch):
+    """The panel is rebuilt at every committed change, undo, tab switch and
+    open, and each rebuild wrapped the same layer tips again: most of the
+    rebuild's time. They are wrapped once, and read the same."""
+    from framedraft.app import _LAYER_TIPS
+    win._refresh_layer_panel()
+    rows = dict(win._layer_tree_layer_rows)
+    assert rows
+    fm = QFontMetrics(QToolTip.font())
+    want = {layer: format_tooltip(_LAYER_TIPS[layer], fm)
+            for layer in rows if layer in _LAYER_TIPS}
+    assert want and any("\n" in tip for tip in want.values())
+    assert {layer: rows[layer].toolTip(0) for layer in want} == want
+    wraps = _count_wraps(monkeypatch)
+    win._refresh_layer_panel()
+    win._ws_tab_widget.setCurrentIndex(1)           # a temple: its own layers
+    win._ws_tab_widget.setCurrentIndex(0)
+    QApplication.processEvents()
+    rows = dict(win._layer_tree_layer_rows)
+    assert {layer: rows[layer].toolTip(0) for layer in want} == want
+    # none of the front's tips was wrapped again, and no tip twice
+    front = {para for layer in want
+             for para in tooltips_mod._paragraphs(_LAYER_TIPS[layer])}
+    assert not front & set(wraps)
+    assert len(wraps) == len(set(wraps))

@@ -106,6 +106,133 @@ def test_a_ring_with_a_spur_still_closes():
     assert len(chains) == 1 and set(map(id, chains[0])) == set(map(id, ring))
 
 
+def _naive_chains(curves):
+    """The walk as it was first written, the oracle the faster ones must
+    match: from each piece in turn, step to the lowest-numbered piece not yet
+    used or walked with an end at the tip (its first end before its last),
+    until the tip is back at the start or no piece is there."""
+    ends = [(i, V._curve_ends(c)) for i, c in enumerate(curves)]
+    ends = [(i, e) for i, e in ends if e is not None]
+
+    def near(a, b):
+        return math.hypot(a[0] - b[0], a[1] - b[1]) <= V._CLOSURE_TOL_MM
+
+    used, chains = set(), []
+    for k, (_i, (start, tip)) in enumerate(ends):
+        if k in used:
+            continue
+        chain, walked = [k], {k}
+        while not near(tip, start):
+            step = None
+            for j, (_n, (a, b)) in enumerate(ends):
+                if j in used or j in walked:
+                    continue
+                if near(tip, a):
+                    step = (j, b)
+                    break
+                if near(tip, b):
+                    step = (j, a)
+                    break
+            if step is None:
+                break
+            chain.append(step[0])
+            walked.add(step[0])
+            tip = step[1]
+        if len(chain) >= 2 and near(tip, start):
+            used.update(chain)
+            chains.append([curves[ends[j][0]] for j in chain])
+    return chains
+
+
+def _wide_ring(n):
+    """*n* straight pieces end to end on a circle, each about 1 mm long, so no
+    end comes within the closure tolerance of any but its neighbor's."""
+    r = max(60.0, n / (2 * math.pi))
+    pts = [(r * math.cos(2 * math.pi * i / n), r * math.sin(2 * math.pi * i / n))
+           for i in range(n)]
+    return [line([pts[i], pts[(i + 1) % n]], layer=Layer.OUTLINE) for i in range(n)], pts
+
+
+def test_a_ring_with_a_spur_late_in_the_walk_measures_each_end_a_few_times(monkeypatch):
+    # At a fork the walk takes the lowest-numbered piece, here the spur, and
+    # stops. With the fork at the last place of the ring, every piece before
+    # it walked the ring to the fork and stopped there: 1.2 s at 2000 pieces,
+    # 5 s at 4000, 20 s at 8000 (the "left for later" of 2.0.1).
+    n = 400
+    ring, pts = _wide_ring(n)
+    fork = pts[n - 1]
+    spur = line([fork, (fork[0], fork[1] - 30.0)], layer=Layer.OUTLINE)
+    curves = [spur] + ring
+    m = _CountingMath()
+    monkeypatch.setattr(V, "math", m)
+    chains = V._closed_chains(curves)
+    assert m.hypot.n < 20 * len(curves)         # 81 403 before
+    monkeypatch.setattr(V, "math", math)
+    assert [[id(c) for c in ch] for ch in chains] == \
+        [[id(c) for c in ch] for ch in _naive_chains(curves)]
+    # the ring is found, from the piece that leaves the fork
+    assert len(chains) == 1 and chains[0][0] is ring[n - 1]
+
+
+def test_the_rings_found_are_the_first_walks_rings_in_its_order():
+    # Forks, spurs, figure eights, pieces drawn either way, two pieces on the
+    # same pair of places, a piece whose two ends meet, ends a hair apart and
+    # ends that are not numbers: on every one the rings and their order are
+    # the first walk's.
+    import random
+    nan = float("nan")
+    for seed in range(400):
+        rnd = random.Random(seed)
+        places = [(rnd.randrange(8) * 1.0, rnd.randrange(8) * 1.0)
+                  for _ in range(rnd.randrange(3, 14))]
+
+        def at(p, rnd=rnd):
+            x, y = p
+            jitter = rnd.choice((0.0, 0.0, 0.0, 0.04, -0.06))
+            return (x + jitter, y - jitter)
+
+        curves = []
+        for _ in range(rnd.randrange(2, 40)):
+            a, b = rnd.choice(places), rnd.choice(places)
+            if rnd.random() < 0.02:
+                a = (nan, a[1])
+            curves.append(line([at(a), at(b)], layer=Layer.OUTLINE))
+        rnd.shuffle(curves)
+        got = V._closed_chains(curves)
+        want = _naive_chains(curves)
+        assert [[id(c) for c in ch] for ch in got] == \
+            [[id(c) for c in ch] for ch in want], seed
+
+
+def test_rings_with_spurs_at_scale_match_the_first_walk():
+    # Many rings, each with a spur somewhere along it, and pieces numbered in
+    # every order: the skip a doomed walk takes must not change a ring.
+    import random
+    for seed in range(12):
+        rnd = random.Random(1000 + seed)
+        curves = []
+        for r in range(rnd.randrange(1, 6)):
+            n = rnd.randrange(30, 160)
+            ring, pts = _wide_ring(n)
+            dx = 3000.0 * r
+            ring = [line([(c.nodes[0].x + dx, c.nodes[0].y),
+                          (c.nodes[1].x + dx, c.nodes[1].y)], layer=Layer.OUTLINE)
+                    for c in ring]
+            for c in ring:
+                if rnd.random() < 0.3:
+                    c.nodes.reverse()
+            for _ in range(rnd.randrange(0, 3)):
+                fx, fy = pts[rnd.randrange(n)]
+                curves.append(line([(fx + dx, fy), (fx + dx + 5.0, fy + 7.0)],
+                                   layer=Layer.OUTLINE))
+            curves += ring
+        rnd.shuffle(curves)
+        got = V._closed_chains(curves)
+        want = _naive_chains(curves)
+        assert [[id(c) for c in ch] for ch in got] == \
+            [[id(c) for c in ch] for ch in want], seed
+
+
 def test_a_check_on_an_exploded_outline_with_a_gap_names_each_piece():
     pieces = _ring(300)
     del pieces[100]

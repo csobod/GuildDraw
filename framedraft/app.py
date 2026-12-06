@@ -5,6 +5,7 @@ import datetime
 import json
 import math
 import os
+import pickle
 import re
 import shutil
 import sys
@@ -1623,6 +1624,9 @@ class WorkspaceState:
         self.inlay_fill_tumble:  bool  = False     # turn each body's copy
         self.obverse:        bool  = False       # View Obverse: the view only
         self.formed_view:    bool  = False       # View Formed: the view only
+        # What View Formed bent last, so that a drag tick bends only the
+        # curve that moved (MainWindow._formed_entries).
+        self.formed_cache:   dict  = {}
         # The front's forming and a temple's tip bend (Road to 2.3), saved
         # with the design; each tab's Forming group writes them at once.
         self.thermoform = ThermoformParams()
@@ -1665,16 +1669,42 @@ class WorkspaceState:
         if self.on_document_changed:
             self.on_document_changed()
 
+    # A step in the history is the tab's curves, dims and texts pickled, under
+    # "packed", beside any other key of its snapshot (the Ghost's "mirror").
+    # Each step was a deep copy: 26 ms and 1.6 MB with an engraving study on
+    # a temple, 162 MB at the limit; pickled, a fifth of the memory and a
+    # seventh of the time (the 2.3.2 efficiency hunt).
+    _PARTS = ("curves", "dims", "texts")
+
+    def _packed(self, snapshot: dict | None = None) -> dict:
+        """A step as the history holds it: *snapshot*'s, or the live tab's."""
+        if snapshot is None:
+            parts = (self.doc_curves, self.doc_dims, self.doc_texts)
+            step = {}
+        else:
+            parts = tuple(snapshot.get(k, []) for k in self._PARTS)
+            step = {k: v for k, v in snapshot.items() if k not in self._PARTS}
+        step["packed"] = pickle.dumps(parts, pickle.HIGHEST_PROTOCOL)
+        return step
+
+    @classmethod
+    def _unpacked(cls, step: dict) -> dict:
+        """A step as a snapshot: new objects, which restore_snapshot puts
+        into the drawing."""
+        if "packed" not in step:
+            return step
+        snapshot = {k: v for k, v in step.items() if k != "packed"}
+        snapshot.update(zip(cls._PARTS, pickle.loads(step["packed"]), strict=True))
+        return snapshot
+
     def take_snapshot(self) -> dict:
-        return {
-            "curves": copy.deepcopy(self.doc_curves),
-            "dims":   copy.deepcopy(self.doc_dims),
-            "texts":  copy.deepcopy(self.doc_texts),
-        }
+        """The tab's curves, dims and texts as new objects: a deep copy,
+        made through pickle, three times quicker."""
+        return self._unpacked(self._packed())
 
     def push_undo_snapshot(self):
         """Push current state; wipes the redo future. Call BEFORE mutating."""
-        self.push_undo_state(self.take_snapshot())
+        self._push_step(self._packed())
 
     def push_undo_state(self, snapshot: dict):
         """Push a previously-taken snapshot; wipes the redo future.
@@ -1682,7 +1712,10 @@ class WorkspaceState:
         For operations that may turn out to be no-ops: take the snapshot,
         attempt the mutation, and push only on success — pushing eagerly and
         popping on failure would still have destroyed the redo stack."""
-        self.undo_stack.append(snapshot)
+        self._push_step(self._packed(snapshot))
+
+    def _push_step(self, step: dict):
+        self.undo_stack.append(step)
         self.redo_stack.clear()
         if len(self.undo_stack) > self.MAX_UNDO:
             self.undo_stack.pop(0)
@@ -1811,8 +1844,8 @@ class WorkspaceState:
     # records the state being left, so Redo switches it off again.
 
     def _step_across(self, source: list, target: list) -> None:
-        snapshot = source.pop()
-        current = self.take_snapshot()
+        snapshot = self._unpacked(source.pop())
+        current = self._packed()
         if "mirror" in snapshot:
             current["mirror"] = bool(getattr(self, "mirror_enabled", False))
         target.append(current)
@@ -2748,6 +2781,40 @@ class SettingsDialog(QDialog):
                   if k == cat_cfg["paper"]), 0))
         cat_form.addRow("Paper size:", self._cat_paper)
 
+        # How the frame is drawn (2.3.2): filled, hatched or the line alone.
+        from .export.catalog_pdf import DEFAULT_FILL_COLOR, frame_style
+        self._cat_style = QComboBox()
+        for _k, _lbl in (("filled", "Filled"), ("hatched", "Hatched"),
+                         ("outline", "Line only")):
+            self._cat_style.addItem(_lbl, _k)
+        self._cat_style.setCurrentIndex(
+            max(0, self._cat_style.findData(frame_style(cat_cfg))))
+        self._cat_style.setToolTip(
+            "How the front and temples are drawn on the page.\n\n"
+            "Filled: each workspace's own Frame Fill where it is on, color or "
+            "material swatch, and the color beside this list where it is "
+            "off, so every page is filled.\n\n"
+            "Hatched: fine diagonal lines in the frame's shape, under its "
+            "outline; light on ink and at home beside a drawing.\n\n"
+            "Line only: the outlines alone, the cutting-room sheet.\n\n"
+            "The Inlay Fill and Lens Fill print as each workspace shows them, "
+            "except under Line only.")
+        self._cat_fill_color = _hex_or(cat_cfg.get("fill_color"),
+                                       DEFAULT_FILL_COLOR)
+        self._cat_fill_btn = QPushButton("Color…")
+        self._cat_fill_btn.setToolTip(
+            "The fill a design prints in when its own Frame Fill is off.")
+        self._cat_fill_btn.clicked.connect(self._pick_cat_fill_color)
+        self._update_cat_fill_swatch()
+        self._cat_style.currentIndexChanged.connect(
+            lambda _i: self._cat_fill_btn.setEnabled(
+                self._cat_style.currentData() == "filled"))
+        self._cat_fill_btn.setEnabled(self._cat_style.currentData() == "filled")
+        _style_row = QHBoxLayout()
+        _style_row.addWidget(self._cat_style, 1)
+        _style_row.addWidget(self._cat_fill_btn)
+        cat_form.addRow("Frame:", _style_row)
+
         self._cat_font = FontFilterCombo(family=cat_cfg["caption_font"])
         self._cat_font.setToolTip(
             "Type to filter: the list narrows to the families that match. "
@@ -2764,15 +2831,6 @@ class SettingsDialog(QDialog):
             "drawing had to shrink to fit the page.")
         self._cat_scale_chk.setChecked(bool(cat_cfg["show_scale"]))
         cat_form.addRow(self._cat_scale_chk)
-
-        self._cat_fill_chk = QCheckBox("Print frame, inlay and lens fills")
-        self._cat_fill_chk.setChecked(bool(cat_cfg.get("include_fill", False)))
-        self._cat_fill_chk.setToolTip(
-            "Lays the Frame Fill, Inlay Fill and Lens Fill under the line "
-            "work, as each workspace shows them. A workspace with its fill "
-            "off, or whose outline doesn't close, prints line work only.\n\n"
-            "Off is the cutting-room sheet; on is the showroom page.")
-        cat_form.addRow(self._cat_fill_chk)
 
         def _layer_checks(ws_key, selected) -> tuple[QWidget, dict]:
             row = QWidget()
@@ -2944,6 +3002,18 @@ class SettingsDialog(QDialog):
     # Appearance-tab helpers
     # ------------------------------------------------------------------
 
+    def _pick_cat_fill_color(self):
+        c = QColorDialog.getColor(QColor(self._cat_fill_color), self,
+                                  "Catalog fill color")
+        if c.isValid():
+            self._cat_fill_color = c.name()
+            self._update_cat_fill_swatch()
+
+    def _update_cat_fill_swatch(self):
+        pm = QPixmap(16, 16)
+        pm.fill(QColor(self._cat_fill_color))
+        self._cat_fill_btn.setIcon(QIcon(pm))
+
     def _pick_inlay_default_color(self):
         c = QColorDialog.getColor(QColor(self._inlay_default_color), self,
                                   "Inlay fill color")
@@ -3105,7 +3175,8 @@ class SettingsDialog(QDialog):
                 "caption":        self._cat_caption_chk.isChecked(),
                 "caption_font":   self._cat_font.current_family(),
                 "show_scale":     self._cat_scale_chk.isChecked(),
-                "include_fill":   self._cat_fill_chk.isChecked(),
+                "frame_style":    self._cat_style.currentData(),
+                "fill_color":     self._cat_fill_color,
                 "front_layers":   [n for n, cb in self._cat_front_layers.items()
                                    if cb.isChecked()],
                 "temple_layers":  [n for n, cb in self._cat_temple_layers.items()
@@ -4760,6 +4831,24 @@ class MainWindow(QMainWindow):
         self._stock_h_spin.valueChanged.connect(self._on_stock_height_changed)
         stock_lay.addRow("Height:", self._stock_h_spin)
 
+        # The temples' blank link (2.3.2), on the temple tabs only: one size
+        # for both temples unless the maker sets them apart. GuildModel's
+        # temples link, in a row of its own.
+        self._temple_link_btn = QToolButton()
+        self._temple_link_btn.setObjectName("templeLinkButton")
+        self._temple_link_btn.setCheckable(True)
+        self._temple_link_btn.setChecked(True)
+        self._temple_link_btn.setAutoRaise(True)
+        self._temple_link_btn.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._temple_link_btn.setIcon(_make_icon(
+            "link-chain", theme.color("chrome.ink"),
+            theme.color("chrome.checked_ink")))
+        self._temple_link_btn.clicked.connect(self._on_temple_blank_link_clicked)
+        stock_lay.addRow("Both temples:", self._temple_link_btn)
+        self._stock_lay = stock_lay
+        self._refresh_temple_link_btn()
+
         guides_lay.addWidget(stock_box)
         self._stock_guide_box = stock_box   # ref for section show/hide
 
@@ -5412,9 +5501,14 @@ class MainWindow(QMainWindow):
         for c in ws.doc_curves:
             if c.group_id and c.group_id not in group_no:
                 group_no[c.group_id] = len(group_no) + 1
-        from .tooltips import format_tooltip
+        from .tooltips import WrappedTips
         from PySide6.QtWidgets import QToolTip
         tip_metrics = QFontMetrics(QToolTip.font())
+        # The same few tips at every rebuild: wrapped once, then remembered
+        # (wrapping them was 7 of the rebuild's 8 ms).
+        tips = getattr(self, "_layer_tips", None)
+        if tips is None:
+            tips = self._layer_tips = WrappedTips()
         for layer in WORKSPACE_LAYERS[ws.workspace_type]:
             curves = [c for c in ws.doc_curves if c.layer == layer]
             texts  = [t for t in ws.doc_texts if t.layer == layer]
@@ -5424,7 +5518,7 @@ class MainWindow(QMainWindow):
             if layer in _LAYER_TIPS:
                 # Wrapped as every other tip is: an item's own tip skips the
                 # app's tooltip filter.
-                top.setToolTip(0, format_tooltip(_LAYER_TIPS[layer], tip_metrics))
+                top.setToolTip(0, tips.format(_LAYER_TIPS[layer], tip_metrics))
             top.setToolTip(1, f"Show or hide {layer.value}")
             top.setToolTip(2, f"Lock or unlock {layer.value}")
             top.setIcon(1, self._layer_icon(
@@ -6040,6 +6134,7 @@ class MainWindow(QMainWindow):
         ws.stock_w = mm
         ws.stock_guide.set_width(mm)
         ws.scene.set_fill_blank_width(mm)
+        self._follow_temple_blank(ws)
         self._update_readiness()   # the fit warning follows the guide
         self._guide_edited()       # saved with the design; not from Preferences
 
@@ -6047,8 +6142,97 @@ class MainWindow(QMainWindow):
         ws = self._active_ws
         ws.stock_h = mm
         ws.stock_guide.set_height(mm)
+        self._follow_temple_blank(ws)
         self._update_readiness()
         self._guide_edited()
+
+    # ── The temples' blank link (2.3.2) ─────────────────────────────────
+
+    # One blank size for both temples while True. Saved with the design
+    # (the .gdraw manifest); a new design starts linked.
+    _temple_blanks_linked = True
+
+    def _other_temple(self, ws: "WorkspaceState"):
+        """Temple L for Temple R and the reverse; None for any other tab."""
+        right, left = self._workspaces[1], self._workspaces[2]
+        return left if ws is right else right if ws is left else None
+
+    def _temple_blanks_match(self) -> bool:
+        right, left = self._workspaces[1], self._workspaces[2]
+        return (abs(right.stock_w - left.stock_w) < 1e-6
+                and abs(right.stock_h - left.stock_h) < 1e-6)
+
+    def _mirror_temple_blank(self, src: "WorkspaceState") -> bool:
+        """The other temple's blank takes *src*'s size, guide and swatch
+        scale with it. True when that changed anything."""
+        other = self._other_temple(src)
+        if other is None or self._temple_blanks_match():
+            return False
+        self._set_guide_sizes(other, (src.stock_w, src.stock_h))
+        other.scene.set_fill_blank_width(other.stock_w)
+        return True
+
+    def _follow_temple_blank(self, ws: "WorkspaceState"):
+        """A temple's blank was resized: while linked, the other follows."""
+        if self._temple_blanks_linked:
+            self._mirror_temple_blank(ws)
+
+    def _refresh_temple_link_btn(self):
+        """The switch shows the link's state; says nothing back."""
+        btn = self._temple_link_btn
+        on = bool(self._temple_blanks_linked)
+        btn.blockSignals(True)
+        btn.setChecked(on)
+        btn.blockSignals(False)
+        btn.setText("Linked" if on else "Unlinked")
+        btn.setToolTip(
+            "Temple blanks linked: a size set here is Temple R's and Temple "
+            "L's alike.\nClick to unlink and size each temple's blank on its "
+            "own."
+            if on else
+            "Temple blanks unlinked: each temple keeps its own blank size.\n"
+            "Click to link them again; the other temple then takes this "
+            "one's size.")
+
+    def _on_temple_blank_link_clicked(self, on: bool):
+        """The switch clicked. Off: each temple keeps its own blank from
+        here. On: the other temple takes this tab's size, and the status bar
+        says so; that is what linking again means, so nothing is asked."""
+        self._temple_blanks_linked = bool(on)
+        self._refresh_temple_link_btn()
+        ws = self._active_ws
+        other = self._other_temple(ws)
+        if other is not None and not ws.doc_curves and other.doc_curves:
+            # Linked from the empty temple's tab (a temple opened from an
+            # .svg, the other still blank): the drawn one gives the size. It
+            # took the empty one's shipped size.
+            ws, other = other, ws
+        if not on:
+            self._status.showMessage(
+                "Temple blanks unlinked: each temple keeps its own size", 6000)
+        elif other is not None and self._mirror_temple_blank(ws):
+            name = lambda w: self._ws_tab_widget.tabText(self._workspaces.index(w))
+            if other is self._active_ws:            # this tab's fields show it
+                for spin, val in ((self._stock_w_spin, other.stock_w),
+                                  (self._stock_h_spin, other.stock_h)):
+                    spin.blockSignals(True)
+                    spin.setValue(val)
+                    spin.blockSignals(False)
+            self._status.showMessage(
+                f"Temple blanks linked: {name(other)} now "
+                f"{ws.stock_w:g} × {ws.stock_h:g} mm, as {name(ws)}", 8000)
+        else:
+            self._status.showMessage("Temple blanks linked", 6000)
+        self._mark_dirty()                 # the link is saved with the design
+
+    def _resolve_temple_blank_link(self, saved=None):
+        """The link for a document just opened or started: linked when the
+        two temple blanks are the same size, unless the file says they were
+        set apart. A file whose temples differ opens unlinked, whatever it
+        says, so that an edit to one never overwrites the other unasked."""
+        self._temple_blanks_linked = (saved is not False
+                                      and self._temple_blanks_match())
+        self._refresh_temple_link_btn()
 
     def _on_pad_size_changed(self, width: float | None = None,
                              height: float | None = None):
@@ -6639,6 +6823,7 @@ class MainWindow(QMainWindow):
         self._tip_bend_box.setVisible(is_temple)
         self._meas_formed_box.setVisible(is_front)
         self._stock_guide_box.setVisible(True)   # all workspaces have a stock rect
+        self._stock_lay.setRowVisible(self._temple_link_btn, is_temple)
         self._pad_guide_box.setVisible(is_front) # pad block only meaningful for front
         self._fill_box.setVisible(is_front or is_temple)  # fill needs an OUTLINE
         self._inlay_fill_box.setVisible(is_front or is_temple)  # the INLAY layer's tabs
@@ -7615,7 +7800,7 @@ class MainWindow(QMainWindow):
             if svg.exists():
                 act.setIcon(_make_icon(name, normal_c, checked_c))
         if (_ICONS_DIR / "link-chain.svg").exists():
-            for attr in ("_chain_btn", "_lens_link_btn"):
+            for attr in ("_chain_btn", "_lens_link_btn", "_temple_link_btn"):
                 btn = getattr(self, attr, None)
                 if btn is not None:
                     btn.setIcon(_make_icon("link-chain", normal_c, checked_c))
@@ -7680,6 +7865,17 @@ class MainWindow(QMainWindow):
                       self._export_pdf_templates)
         exp.addAction("PDF for Catalog…", self._export_pdf_catalog)
         exp.addAction("Catalog PDFs for a Folder…", self._export_catalog_folder)
+        # The catalog (2.3.2): the folder of pages, its cover and back, and
+        # the one PDF made of them; and the open design's page, in one step.
+        self._act_catalog = file_menu.addAction("Catalog…", self._open_catalog)
+        self._act_catalog.setToolTip(
+            "The catalog folder: its pages, cover and back, and the export "
+            "of the whole as one PDF.")
+        self._act_add_to_catalog = file_menu.addAction(
+            "Add This Design to the Catalog", self._add_to_catalog)
+        self._act_add_to_catalog.setToolTip(
+            "Write this design's catalog page into the catalog folder.")
+        file_menu.setToolTipsVisible(True)
         file_menu.addSeparator()
         file_menu.addAction("Print at 1:1 Scale…", self._print_1to1)
         file_menu.addAction("Print Front + Temples (1:1 Templates)…",
@@ -7898,12 +8094,17 @@ class MainWindow(QMainWindow):
             chk.setChecked(on)
             chk.blockSignals(False)
 
+    def _lens_curves(self, ws: "WorkspaceState") -> list:
+        """Every lens as the canvas shows it: drawn, plus the Ghost's twin."""
+        from .forming import is_lens_shape
+        drawn = [c for c in ws.doc_curves if is_lens_shape(c) and not c.mirrored]
+        return drawn + self._ghost_twins(ws, drawn)
+
     def _lens_point_lists(self, ws: "WorkspaceState") -> list:
         """Every lens as the canvas shows it (drawn, plus the Ghost's twin),
         as closed point lists in scene coordinates."""
-        from .forming import flatten_for_view, is_lens_shape
-        drawn = [c for c in ws.doc_curves if is_lens_shape(c) and not c.mirrored]
-        return [flatten_for_view(c) for c in drawn + self._ghost_twins(ws, drawn)]
+        from .forming import flatten_for_view
+        return [flatten_for_view(c) for c in self._lens_curves(ws)]
 
     def _front_forming(self, ws: "WorkspaceState"):
         """The forming map of the front as drawn, or None on another tab."""
@@ -7929,38 +8130,80 @@ class MainWindow(QMainWindow):
 
     def _formed_entries(self, ws: "WorkspaceState") -> list:
         """What the overlay paints: every visible curve, Ghost twin and text,
-        through the front's map or the temple's bend."""
-        from .forming import flatten_for_view
+        through the front's map or the temple's bend.
+
+        A curve, twin or text whose geometry and map are what they were the
+        last time is handed back as the very list bent then
+        (``ws.formed_cache``), and the overlay keeps its item: a drag tick
+        flattened and bent every curve again, 50 ms a tick on an engraved
+        temple of 380 curves (the 2.3.2 efficiency hunt). Any change to the
+        map (the front's forming or a lens, the temple's bend or its
+        outline's length) bends them all again."""
+        from . import forming
+        from .canvas.snapping import _geometry_key
         if ws.workspace_type == "front":
-            ff = self._front_forming(ws)
-            mapper = (lambda pts: ff.head_on(pts, 0.0)) if ff is not None else None
+            lenses = self._lens_curves(ws)
+            key = ("front", dataclasses.astuple(ws.thermoform),
+                   [_geometry_key(c) for c in lenses])
         else:
             tb = self._tip_bend(ws)
-            mapper = tb.map_points if tb is not None else None
+            key = ("temple", tb)
+        cache = ws.formed_cache
+        if cache.get("key") != key:
+            cache.clear()
+            cache["key"] = key
+            if ws.workspace_type == "front":
+                ff = forming.FrontForming.build(
+                    ws.thermoform, [forming.flatten_for_view(c) for c in lenses])
+                cache["mapper"] = lambda pts: ff.head_on(pts, 0.0)
+            else:
+                cache["mapper"] = tb.map_points if tb is not None else None
+        mapper = cache["mapper"]
         if mapper is None:
             return []
         scene = ws.scene
         drawn = [c for c in ws.doc_curves if c.nodes and not c.mirrored
                  and scene.is_layer_visible(c.layer)]
+        # id(curve) -> (curve, geometry key, bent); a twin is new at each
+        # call, so it is found by its geometry; a text by its fields.
+        was_curves = cache.get("curves", {})
+        was_twins = cache.get("twins", {})
+        was_texts = cache.get("texts", {})
+        curves, twins, texts = {}, {}, {}
         entries = []
         for c in drawn:
-            entries.append(([mapper(flatten_for_view(c))], c.layer, c.line_weight,
-                            False, False))
+            gk = _geometry_key(c)
+            hit = was_curves.get(id(c))
+            if hit is None or hit[0] is not c or hit[1] != gk:
+                hit = (c, gk, [mapper(forming.flatten_for_view(c))])
+            curves[id(c)] = hit
+            entries.append((hit[2], c.layer, c.line_weight, False, False))
         for c in self._ghost_twins(ws, drawn):
-            entries.append(([mapper(flatten_for_view(c))], c.layer, c.line_weight,
-                            True, False))
+            gk = _geometry_key(c)
+            bent = twins.get(gk) or was_twins.get(gk)
+            if bent is None:
+                bent = [mapper(forming.flatten_for_view(c))]
+            twins[gk] = bent
+            entries.append((bent, c.layer, c.line_weight, True, False))
         if ws.doc_texts:
-            from .textpath import text_outline_path
+            from . import textpath
             for t in ws.doc_texts:
                 if not scene.is_layer_visible(t.layer):
                     continue
-                from .forming import densify
-                polys = [[(p.x(), p.y()) for p in poly]
-                         for poly in text_outline_path(t).toSubpathPolygons()]
-                # A letter's straight stroke bends with the temple too.
-                polys = [mapper(densify(poly)) for poly in polys if len(poly) >= 2]
+                tk = dataclasses.astuple(t)
+                polys = texts.get(tk)
+                if polys is None:
+                    polys = was_texts.get(tk)
+                if polys is None:
+                    polys = [[(p.x(), p.y()) for p in poly]
+                             for poly in textpath.text_outline_path(t).toSubpathPolygons()]
+                    # A letter's straight stroke bends with the temple too.
+                    polys = [mapper(forming.densify(poly))
+                             for poly in polys if len(poly) >= 2]
+                texts[tk] = polys
                 if polys:
                     entries.append((polys, t.layer, t.line_weight, False, True))
+        cache["curves"], cache["twins"], cache["texts"] = curves, twins, texts
         return entries
 
     def _refresh_formed(self):
@@ -7978,8 +8221,10 @@ class MainWindow(QMainWindow):
             # A temple with no outline yet has nothing to bend: the drawing
             # is not faded under an empty overlay.
             ws.scene.set_formed_fade(bool(entries))
-        elif len(ws.scene.formed):
-            ws.scene.formed.clear()
+        else:
+            ws.formed_cache.clear()
+            if len(ws.scene.formed):
+                ws.scene.formed.clear()
 
     def _schedule_formed_refresh(self):
         """The Forming groups' fields preview after a pause in the
@@ -9034,7 +9279,8 @@ class MainWindow(QMainWindow):
     _weight_edit_key: tuple | None = None
 
     # ------------------------------------------------------------------
-    # Undo / redo  (snapshot-based: full deep-copy of curves + dims)
+    # Undo / redo  (snapshot-based: each step the whole tab, pickled;
+    # WorkspaceState._packed)
     # ------------------------------------------------------------------
 
     def _take_snapshot(self) -> dict:
@@ -10343,11 +10589,16 @@ class MainWindow(QMainWindow):
         self._apply_grid_config()
         for ws in self._workspaces:
             ws.view.set_vignette(vp.get("vignette", 0))
-        if p["dark_mode"] != self._dark_mode:
-            self._act_dark.setChecked(p["dark_mode"])
-            self._toggle_dark_mode(p["dark_mode"])
-        else:
-            self._refresh_theme_dependents()
+        # A look that has really changed restyles every widget, half a second
+        # with the window still; one that has not is applied in a tenth
+        # (look.apply sets nothing it already has).
+        from .busy import busy_cursor
+        with busy_cursor():
+            if p["dark_mode"] != self._dark_mode:
+                self._act_dark.setChecked(p["dark_mode"])
+                self._toggle_dark_mode(p["dark_mode"])
+            else:
+                self._refresh_theme_dependents()
 
         # Drawing: the box shows the selection's weight, or the new default
         # (_sync_weight_spin guards it so no curve takes the default).
@@ -12116,6 +12367,7 @@ class MainWindow(QMainWindow):
             ws.view.set_formed(False)
             ws.scene.set_formed_fade(False)
             ws.scene.formed.clear()
+            ws.formed_cache.clear()
             ws.fitted = False
         for act in (self._act_obverse, self._act_formed):
             act.blockSignals(True)
@@ -12227,6 +12479,7 @@ class MainWindow(QMainWindow):
         self._settle_before_replacing_document()
         for ws in self._workspaces:
             self._reset_workspace(ws)
+        self._resolve_temple_blank_link()
         # A new design starts on its front, wherever the last one was left.
         self._loading = True
         try:
@@ -12346,6 +12599,7 @@ class MainWindow(QMainWindow):
                 self._reset_workspace(ws)
         try:
             self._load_ws_data(self._workspaces[target], data)
+            self._resolve_temple_blank_link()
             self._loading = True
             try:
                 self._ws_tab_widget.setCurrentIndex(target)
@@ -12407,6 +12661,7 @@ class MainWindow(QMainWindow):
         try:
             for ws, tab in zip(self._workspaces, tab_names, strict=True):
                 self._load_ws_data(ws, all_data[tab])
+            self._resolve_temple_blank_link(all_data.get("temple_blanks_linked"))
             # Switch to the active tab stored in the file. Inside the try, as
             # the filling is: a failure here (a calibration that made the zoom
             # NaN) left the previous design's path over this one's content.
@@ -12524,6 +12779,7 @@ class MainWindow(QMainWindow):
         file and the next save rotated its .bak away (the 2.0 bug hunt)."""
         for ws in self._workspaces:
             self._reset_workspace(ws)
+        self._resolve_temple_blank_link()
         self._restore_ws_sidebar_state(self._active_ws)
         self._refresh_timeline_list()
         self._update_undo_actions()
@@ -12538,7 +12794,17 @@ class MainWindow(QMainWindow):
                 "and the previous design is closed; its file is untouched.")
 
     def _load_ws_data(self, ws: "WorkspaceState", data: dict):
-        """Populate a WorkspaceState from a load_svg result dict.  Clears first."""
+        """Populate a WorkspaceState from a load_svg result dict.  Clears first.
+
+        The scene's fills are held still meanwhile and each built once at the
+        end (FrameScene.fills_held): the steps below ask for a rebuild at
+        every turn, and a fill the design before had left on answered each
+        one, the Frame Fill 25 times an open."""
+        with ws.scene.fills_held():
+            self._load_ws_data_steps(ws, data)
+
+    def _load_ws_data_steps(self, ws: "WorkspaceState", data: dict):
+        """_load_ws_data's steps, in the order they must run."""
         ws.clear_document()
 
         # Apply layer visibility/locks BEFORE adding curves so each new item
@@ -13155,7 +13421,8 @@ class MainWindow(QMainWindow):
             ws_data[tab] = self._ws_to_data_dict(ws)
         active_tab = tab_names[self._ws_tab_widget.currentIndex()]
         return save_gdraw(ws_data, path, active_tab=active_tab,
-                          carry_from=carry_from)
+                          carry_from=carry_from,
+                          temple_blanks_linked=self._temple_blanks_linked)
 
     # ------------------------------------------------------------------
     # Exports
@@ -13459,6 +13726,18 @@ class MainWindow(QMainWindow):
                 self, "Nothing Imported",
                 f"No supported geometry was found in this DXF.{extra}")
             return
+        # A polyline another program sampled point by point came in vertex for
+        # vertex, and every drag and fill on it paid for each (2.3.2): offer
+        # the fit, as the OMA import fits a trace.
+        from .export.dxf_import import dense_polylines
+        dense = dense_polylines(curves)
+        fit_note = ""
+        if dense:
+            answer = self._ask_dxf_fit(len(dense), max(len(c.nodes) for c in dense))
+            if answer is None:
+                return                              # canceled: nothing imported
+            if answer == "fit":
+                curves, fit_note = self._fit_dense_polylines(curves, dense)
 
         self._push_undo_snapshot()
         # Selected in one pass: one at a time, each selection change rescanned
@@ -13470,11 +13749,67 @@ class MainWindow(QMainWindow):
         self.scene.select_items(items)
 
         msg = f"Imported {len(curves)} curve(s) from {os.path.basename(path)}."
+        if fit_note:
+            msg += "  " + fit_note
         if notes:
             msg += "  " + "  ".join(notes)
         # Onto a hidden layer the curves were added unseen, with no word.
         msg += self._layer_note({c.layer for c in curves}, "import")
         self._status.showMessage(msg)
+
+    def _ask_dxf_fit(self, n: int, most: int) -> str | None:
+        """'fit' or 'keep' for the *n* dense polylines of a DXF being imported
+        (the largest has *most* vertices); None to cancel the import. Split
+        out so tests can answer it without a modal dialog."""
+        from .export.dxf_import import DENSE_VERTICES, POLYLINE_FIT_MM
+        if n == 1:
+            text = (f"This DXF has a polyline of {most:,} vertices. ")
+            ask, fit_label = "Fit it as a spline? ", "Fit as a Spline"
+        else:
+            text = (f"This DXF has {n} polylines of {DENSE_VERTICES} vertices or "
+                    f"more; the largest has {most:,}. ")
+            ask, fit_label = "Fit them as splines? ", "Fit as Splines"
+        box = QMessageBox(
+            QMessageBox.Icon.Question, "Import DXF",
+            text + "A polyline this dense is usually a curve that another "
+            "program sampled point by point. " + ask + "A fitted curve has "
+            f"a few dozen nodes and stays within {POLYLINE_FIT_MM:g} mm of the "
+            "polyline. Kept vertex for vertex, every drag and fill on it is "
+            "slower; Rebuild (R) can fit it later.",
+            QMessageBox.StandardButton.Cancel, self)
+        fit = box.addButton(fit_label, QMessageBox.ButtonRole.AcceptRole)
+        keep = box.addButton("Keep Every Vertex", QMessageBox.ButtonRole.ActionRole)
+        box.setDefaultButton(fit)
+        box.exec()
+        return {fit: "fit", keep: "keep"}.get(box.clickedButton())
+
+    def _fit_dense_polylines(self, curves: list, dense: list) -> tuple[list, str]:
+        """*curves* with each of *dense* fitted as a spline where the fit keeps
+        its guarantee with fewer nodes (dxf_import.fit_dense_polyline), and
+        the status bar's word on it."""
+        from .busy import busy_cursor
+        from .export.dxf_import import POLYLINE_FIT_MM, fit_dense_polyline
+        fitted, kept, before, after = {}, 0, 0, 0
+        with busy_cursor():                 # a tenth of a second for 8,000 vertices
+            for c in dense:
+                f = fit_dense_polyline(c)
+                if f is None:
+                    kept += 1
+                    continue
+                fitted[id(c)] = f
+                before += len(c.nodes)
+                after += len(f.nodes)
+        words = []
+        if fitted:
+            k = len(fitted)
+            words.append(f"Fitted {k} dense polyline{'s' if k != 1 else ''} within "
+                         f"{POLYLINE_FIT_MM:g} mm: {before:,} vertices to {after:,} "
+                         "nodes.")
+        if kept:
+            words.append(f"{kept} dense polyline{'s' if kept != 1 else ''} could not "
+                         f"be fitted within {POLYLINE_FIT_MM:g} mm with fewer nodes "
+                         f"and {'were' if kept != 1 else 'was'} kept as drawn.")
+        return [fitted.get(id(c), c) for c in curves], "  ".join(words)
 
     def _import_svg(self, path: str | None = None):
         """File > Import > SVG… — pour any SVG's geometry into the active
@@ -14388,20 +14723,52 @@ class MainWindow(QMainWindow):
         }
 
     def _gather_catalog_fills(self) -> dict:
-        """Per-component Frame, Inlay and Lens Fill overlays for the catalog sheet,
-        taken from each workspace's own live scene so the page shows the tint
-        that workspace shows. {} unless Settings ▸ PDF asks for them; a
-        workspace with its fill off simply contributes nothing."""
-        if not self._prefs.get("catalog_pdf", {}).get("include_fill", False):
+        """What the catalog sheet lays under each component's line work, by
+        the frame style Preferences ▸ Print & PDF asks for (2.3.2):
+
+        * *filled*: the workspace's own Frame Fill where it shows (color or
+          swatch, as on the canvas), the catalog's fill color where it does
+          not, so every page is filled;
+        * *hatched*: the frame's shape, for the painter to hatch;
+        * *outline*: nothing, the line work alone.
+
+        The Inlay and Lens Fills print as each workspace shows them under the
+        first two. A workspace whose OUTLINE does not close has no shape to
+        fill or hatch and prints its line work.
+
+        The frame's shape follows the page as Line only does: only where the
+        page prints the OUTLINE layer (Preferences ▸ Print & PDF ▸ layers),
+        and whether or not the canvas shows it. Unticked, the shape printed
+        all the same, cropped; hidden on the canvas, the page printed the
+        outline and no fill. A design's own Frame Fill that is switched on
+        lends the shape its brush whether or not the canvas shows it."""
+        from .export.catalog_pdf import DEFAULT_FILL_COLOR, frame_style
+        cfg = self._prefs.get("catalog_pdf", {})
+        style = frame_style(cfg)
+        if style == "outline":
             return {}
+        layers = {"front": cfg.get("front_layers", ["OUTLINE", "LENS"]),
+                  "temple_r": cfg.get("temple_layers", ["OUTLINE"]),
+                  "temple_l": cfg.get("temple_layers", ["OUTLINE"])}
         out = {}
         for key, ws in zip(("front", "temple_r", "temple_l"),
                            self._workspaces[:3], strict=True):
-            frame = ws.scene.fill_paint_spec()
+            frame = hatch = None
+            shape = (ws.scene.frame_shape_path()
+                     if Layer.OUTLINE.value in layers[key] else None)
+            if shape is None:
+                pass                                # nothing of the frame to fill
+            elif style == "hatched":
+                hatch = shape
+            else:
+                frame = ws.scene.fill_paint_spec(shape) or {
+                    "path": shape, "opacity": 1.0, "brush": QBrush(
+                        QColor(_hex_or(cfg.get("fill_color"), DEFAULT_FILL_COLOR)))}
             inlay = ws.scene.inlay_fill_paint_spec()
             lens  = ws.scene.lens_fill_paint_spec()
-            if frame or inlay or lens:
-                out[key] = {"frame": frame, "inlay": inlay, "lens": lens}
+            if frame or hatch or inlay or lens:
+                out[key] = {"frame": frame, "hatch": hatch,
+                            "inlay": inlay, "lens": lens}
         return out
 
     def _export_pdf_catalog(self):
@@ -14416,7 +14783,10 @@ class MainWindow(QMainWindow):
                 "Preferences ▸ PDF).")
             return
         base = self._design_name()
-        suggested = os.path.join(self._dialog_dir(),
+        # The catalog folder once one is set (File ▸ Catalog…): a page saved
+        # there is in the catalog.
+        from .catalog_ui import catalog_folder
+        suggested = os.path.join(catalog_folder(self._prefs) or self._dialog_dir(),
                                  f"{base}.pdf" if base else "catalog.pdf")
         path, _ = QFileDialog.getSaveFileName(
             self, "PDF for Catalog", suggested, "PDF Files (*.pdf)")
@@ -14428,13 +14798,97 @@ class MainWindow(QMainWindow):
         caption = base or os.path.splitext(os.path.basename(path))[0]
         try:
             from .export.catalog_pdf import export_catalog_pdf
-            export_catalog_pdf(path, components, self._prefs.get("catalog_pdf", {}),
-                               caption, self._gather_catalog_fills())
+            settings, fills = self._prefs.get("catalog_pdf", {}), self._gather_catalog_fills()
+            # whole or not at all: this is how a page reaches the catalog folder
+            _atomic_write(path, lambda tmp: export_catalog_pdf(
+                tmp, components, settings, caption, fills))
             self._status.showMessage(
                 f"Catalog PDF exported: {os.path.basename(path)}")
         except Exception as e:
             QMessageBox.critical(self, "Could Not Export the Catalog PDF",
                                  _write_error_text("export the catalog PDF", path, e))
+
+    # ------------------------------------------------------------------
+    # The catalog: a folder of pages, a cover and a back, one PDF (2.3.2)
+    # ------------------------------------------------------------------
+
+    def _open_catalog(self):
+        """File ▸ Catalog…: the catalog folder, managed (catalog_ui.py)."""
+        from .catalog_ui import CatalogDialog
+        dlg = CatalogDialog(self)
+        try:
+            dlg.exec()
+        finally:
+            dlg.deleteLater()        # parented to the window: gone with the visit
+
+    def _add_to_catalog(self):
+        """File ▸ Add This Design to the Catalog: the open design's page,
+        written into the catalog folder in one step. With no folder chosen
+        yet, the Catalog window opens to choose one."""
+        from .catalog_ui import catalog_folder
+        folder = catalog_folder(self._prefs)
+        if not folder:
+            self._status.showMessage(
+                "Choose the catalog folder first (File ▸ Catalog…)", 8000)
+            self._open_catalog()
+            return
+        path = self._add_design_to_catalog(folder)
+        if path:
+            self._status.showMessage(
+                f"Added to the catalog: {os.path.basename(path)}", 8000)
+
+    def _add_design_to_catalog(self, folder: str, parent=None) -> str | None:
+        """Write the open design's catalog page into *folder* as
+        ``<design name>.pdf``, with PDF for Catalog's settings. Returns the
+        path written, or None when there was nothing to write or the maker
+        stopped it. The design's file name is the page's caption and the
+        PDF's name, so an unsaved design is asked to be saved first."""
+        from .export.catalog_book import BACK_NAME, COVER_NAME
+        parent = parent or self
+        self._save_ws_sidebar_state(self._active_ws)
+        components = self._gather_catalog_components()
+        if not any(components.values()):
+            QMessageBox.information(
+                parent, "Add to the Catalog",
+                "Nothing to add: the front and temple workspaces have no "
+                "geometry on the catalog's layers (Preferences ▸ Print & PDF).")
+            return None
+        name = self._design_name()
+        if not name:
+            QMessageBox.information(
+                parent, "Add to the Catalog",
+                "Save the design first. Its file name is the page's caption "
+                "and the name of its PDF in the catalog folder.")
+            return None
+        if f"{name}.pdf".lower() in (COVER_NAME, BACK_NAME):
+            QMessageBox.information(
+                parent, "Add to the Catalog",
+                f"A design named “{name}” would be taken for the catalog's "
+                f"{name.lower()}. Save it under another name, or use Export ▸ "
+                "PDF for Catalog… and name the page yourself.")
+            return None
+        path = os.path.join(folder, f"{name}.pdf")
+        if os.path.exists(path):
+            r = QMessageBox.question(
+                parent, "Replace the Page?",
+                f"{name}.pdf is already in the catalog. Replace it with this "
+                "design's page as it is now?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Yes)
+            if r != QMessageBox.StandardButton.Yes:
+                return None
+        try:
+            from .export import catalog_pdf
+            # beside its place, then moved there whole: a write that fails
+            # half-way leaves the page that was there
+            settings, fills = self._prefs.get("catalog_pdf", {}), self._gather_catalog_fills()
+            _atomic_write(path, lambda tmp: catalog_pdf.export_catalog_pdf(
+                tmp, components, settings, name, fills))
+        except Exception as e:
+            QMessageBox.critical(parent, "Could Not Add to the Catalog",
+                                 _write_error_text("write the catalog page", path, e))
+            return None
+        return path
 
     def _export_catalog_folder(self):
         """File ▸ Export ▸ Catalog PDFs for a Folder… (Road to 1.4, item 3):
@@ -14455,7 +14909,12 @@ class MainWindow(QMainWindow):
                 self, "Catalog PDFs for a Folder",
                 f"No .gdraw files at the top of {library}.")
             return
-        dlg = BatchCatalogOptionsDialog(self, library, last)
+        from .catalog_ui import catalog_folder
+        from .export.catalog_pdf import frame_style
+        dlg = BatchCatalogOptionsDialog(
+            self, library, last,
+            frame_style=frame_style(self._prefs.get("catalog_pdf", {})),
+            catalog_dir=catalog_folder(self._prefs))
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         opts = dlg.options()

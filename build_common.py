@@ -69,6 +69,10 @@ _HIDDEN_FRAMEDRAFT = [
     "framedraft.export.dxf_import",
     "framedraft.export.batch_catalog",
     "framedraft.batch_catalog_ui",
+    "framedraft.export.catalog_book",
+    "framedraft.export.catalog_cover",
+    "framedraft.catalog_ui",
+    "framedraft.busy",
     "framedraft.export.svg_import",
     "framedraft.export.png",
     "framedraft.export.validate",
@@ -146,6 +150,9 @@ def analysis_inputs():
     return {
         "binaries": shapely_binaries,
         "datas": ezdxf_datas + shapely_datas + framedraft_datas,
-        "hiddenimports": ezdxf_hidden + shapely_hidden + _HIDDEN_FRAMEDRAFT,
+        # pypdf combines the catalog's pages (File ▸ Catalog…). It is pure
+        # Python and imported lazily, inside functions, so it is named here.
+        "hiddenimports": (ezdxf_hidden + shapely_hidden + _HIDDEN_FRAMEDRAFT
+                          + collect_submodules("pypdf")),
         "excludes": _EXCLUDED_QT,
     }

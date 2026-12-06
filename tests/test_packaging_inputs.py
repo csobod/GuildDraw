@@ -56,3 +56,18 @@ def test_the_resources_directory_is_bundled_as_data():
     text = (SRC / "build_common.py").read_text(encoding="utf-8")
     assert '("framedraft/resources", "framedraft/resources")' in text
     assert (PKG / "resources" / "bpi_tints.json").is_file()
+
+
+def test_the_pdf_library_is_named_for_the_bundle_and_ships_its_license():
+    """pypdf (2.3.2, the catalog's combiner) is imported inside functions, so
+    the build names it; it is pinned to one major version; and its license
+    text rides in the resources, as BSD asks of a binary distribution."""
+    text = (SRC / "build_common.py").read_text(encoding="utf-8")
+    assert 'collect_submodules("pypdf")' in text
+    reqs = (SRC / "requirements.txt").read_text(encoding="utf-8")
+    assert "pypdf>=7,<8" in reqs
+    license_text = (PKG / "resources" / "licenses" / "pypdf-LICENSE.txt").read_text(
+        encoding="utf-8")
+    assert "Redistribution and use in source and binary forms" in license_text
+    import pypdf
+    assert pypdf.__version__.split(".")[0] == "7"

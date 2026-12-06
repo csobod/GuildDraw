@@ -18,16 +18,26 @@ from .canvas.scene import DEFAULT_INLAY_FILL_COLOR
 from .export.batch_catalog import BatchCatalogOptions
 
 
-class BatchCatalogOptionsDialog(QDialog):
-    """What to do with the folder just picked: the fill color and opacity,
-    the Inlay Fill's if it is set too, where the PDFs go, whether the fills
-    are saved into the files (originals backed up first) and whether a
-    temple's Ghost is switched off."""
+_STYLE_WORDS = {"filled": "Filled", "hatched": "Hatched", "outline": "Line only"}
 
-    def __init__(self, parent, library: str, last: dict):
+
+class BatchCatalogOptionsDialog(QDialog):
+    """What to do with the folder just picked: where the PDFs go; whether a
+    Frame Fill and an Inlay Fill are set in every design, and at what color
+    and opacity; whether those are saved into the files (originals backed up
+    first) and whether a temple's Ghost is switched off.
+
+    The pages are drawn in the frame style of Preferences ▸ Print & PDF
+    (*frame_style*, shown here in words); since 2.3.2 a run need not set a
+    fill for the pages to be filled. *catalog_dir* is the catalog folder
+    (File ▸ Catalog…), where the PDFs go unless another folder is named."""
+
+    def __init__(self, parent, library: str, last: dict,
+                 frame_style: str = "filled", catalog_dir: str = ""):
         super().__init__(parent)
         self.setWindowTitle("Catalog PDFs for a Folder")
         self._library = library
+        self._catalog_dir = catalog_dir
         self._color = str(last.get("color", "#000000")).lower()
         self._inlay_color = str(last.get("inlay_color",
                                          DEFAULT_INLAY_FILL_COLOR)).lower()
@@ -41,17 +51,37 @@ class BatchCatalogOptionsDialog(QDialog):
         form.addRow("Folder:", folder)
 
         out_row = QHBoxLayout()
-        self._out_edit = QLineEdit(last.get("out", ""))
+        self._out_edit = QLineEdit(last.get("out", "") or catalog_dir)
         self._out_edit.setPlaceholderText(os.path.join(library, "catalog"))
-        self._out_edit.setToolTip("Where the PDFs go, one per design. Empty "
-                                  "= a catalog folder inside the library.")
+        self._out_edit.setToolTip("Where the PDFs go, one per design: the "
+                                  "catalog folder of File ▸ Catalog… once one "
+                                  "is chosen. Empty = a catalog folder inside "
+                                  "the library.")
         out_browse = QPushButton("Browse…")
         out_browse.clicked.connect(self._browse_out)
         out_row.addWidget(self._out_edit, 1)
         out_row.addWidget(out_browse)
         form.addRow("PDFs to:", out_row)
 
+        style = QLabel(
+            f"Pages are drawn {_STYLE_WORDS.get(frame_style, 'Filled')}, as "
+            "Preferences ▸ Print & PDF sets the catalog page.")
+        style.setObjectName("hintLabel")
+        style.setWordWrap(True)
+        style.setToolTip(
+            "Filled prints each design's own Frame Fill where it is on and "
+            "the catalog's fill color where it is off; Hatched and Line only "
+            "print no Frame Fill. Setting a fill below changes the designs; "
+            "it is not needed for filled pages.")
+        form.addRow(style)
+
         fill_row = QHBoxLayout()
+        self._fill_chk = QCheckBox("Set")
+        self._fill_chk.setChecked(bool(last.get("set_fill", False)))
+        self._fill_chk.setToolTip(
+            "Turn the Frame Fill on in every design (front and both temples) "
+            "at this color and opacity. Off: each design's Frame Fill stays "
+            "as it is.")
         self._color_btn = QPushButton("Color…")
         self._color_btn.setToolTip("The Frame Fill color set in every design "
                                    "(front and both temples).")
@@ -62,6 +92,7 @@ class BatchCatalogOptionsDialog(QDialog):
         self._opacity.setSuffix(" %")
         self._opacity.setValue(int(last.get("opacity_pct", 100)))
         self._opacity.setToolTip("The fill's opacity.")
+        fill_row.addWidget(self._fill_chk)
         fill_row.addWidget(self._color_btn)
         fill_row.addWidget(QLabel("at"))
         fill_row.addWidget(self._opacity)
@@ -93,7 +124,7 @@ class BatchCatalogOptionsDialog(QDialog):
         self._inlay_chk.toggled.connect(self._sync_inlay_row)
         self._sync_inlay_row(self._inlay_chk.isChecked())
 
-        self._save_chk = QCheckBox("Save the fill into the files (originals "
+        self._save_chk = QCheckBox("Save the fills into the files (originals "
                                    "backed up first)")
         # Off on a first run: the run writes into the maker's designs.
         self._save_chk.setChecked(bool(last.get("save_fill", False)))
@@ -109,10 +140,14 @@ class BatchCatalogOptionsDialog(QDialog):
         self._dry_chk = QCheckBox("Report only; write nothing")
         self._dry_chk.setToolTip("See what would change without writing a "
                                  "file or a PDF.")
-        # Report only writes nothing, so Save means nothing beside it.
-        self._dry_chk.toggled.connect(lambda on: self._save_chk.setEnabled(not on))
+        # Report only writes nothing, so Save means nothing beside it; nor
+        # does it with no fill to save (the Ghost switched off is saved
+        # with the fills).
+        for chk in (self._dry_chk, self._fill_chk, self._inlay_chk, self._ghost_chk):
+            chk.toggled.connect(self._sync_rows)
         for chk in (self._save_chk, self._ghost_chk, self._dry_chk):
             form.addRow(chk)
+        self._sync_rows()
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)
@@ -150,6 +185,14 @@ class BatchCatalogOptionsDialog(QDialog):
         self._inlay_color_btn.setEnabled(on)
         self._inlay_opacity.setEnabled(on)
 
+    def _sync_rows(self, *_a):
+        fill = self._fill_chk.isChecked()
+        self._color_btn.setEnabled(fill)
+        self._opacity.setEnabled(fill)
+        changes = (fill or self._inlay_chk.isChecked()
+                   or self._ghost_chk.isChecked())
+        self._save_chk.setEnabled(changes and not self._dry_chk.isChecked())
+
     def _browse_out(self):
         start = self._out_edit.text().strip() or self._library
         d = QFileDialog.getExistingDirectory(self, "Folder for the PDFs", start)
@@ -159,7 +202,7 @@ class BatchCatalogOptionsDialog(QDialog):
     def options(self) -> BatchCatalogOptions:
         out = self._out_edit.text().strip() or None
         return BatchCatalogOptions(
-            color=self._color,
+            color=self._color if self._fill_chk.isChecked() else None,
             opacity=round(self._opacity.value() / 100.0, 4),
             out=out,
             dry_run=self._dry_chk.isChecked(),
@@ -169,10 +212,23 @@ class BatchCatalogOptionsDialog(QDialog):
             inlay_opacity=round(self._inlay_opacity.value() / 100.0, 4),
         )
 
+    def _out_remembered(self) -> str:
+        """The PDF folder as the next run should start from it: '' while it
+        is the catalog folder, so it follows that folder when the maker
+        chooses another (it was kept as a folder named, and the next run
+        wrote into the old catalog folder); a folder of its own is kept."""
+        out = self._out_edit.text().strip()
+        if out and self._catalog_dir:
+            from .export.catalog_book import folder_key
+            if folder_key(out) == folder_key(self._catalog_dir):
+                return ""
+        return out
+
     def remembered(self) -> dict:
         """What the next run starts from (prefs ▸ batch_catalog)."""
         return {"library": self._library,
-                "out": self._out_edit.text().strip(),
+                "out": self._out_remembered(),
+                "set_fill": self._fill_chk.isChecked(),
                 "color": self._color,
                 "opacity_pct": int(self._opacity.value()),
                 "save_fill": self._save_chk.isChecked(),

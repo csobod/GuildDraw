@@ -33,6 +33,14 @@ that layer; everything else lands on ``active_layer``. Most SVGs carry no
 layer names at all, and that is not reported; only a recognized name that is
 not valid here (LENS on a temple) is.
 
+GuildModel carves the closed curves of a temple's ENGRAVING layer as filled
+regions combined even-odd: a closed curve inside another is an island. An SVG
+fills each shape by its own rule (nonzero unless it says ``evenodd``), and
+shapes drawn over one another are all ink. Where the two part (two filled
+shapes that overlap, or one inside another drawn the same way round), the
+import says how much of the ink GuildModel would leave uncut
+(:func:`_even_odd_loss`); the curves are brought in as drawn.
+
 Not rendered, so skipped: ``<defs>``, clip paths, masks, markers, patterns,
 symbols, gradients, filters, metadata, and anything hidden with
 ``display:none``. Counted and reported, never silently dropped: ``<text>``
@@ -59,7 +67,7 @@ from ..document import (
     SplineNode,
     WORKSPACE_LAYERS,
 )
-from ..geometry import curve_is_finite, sample_curve
+from ..geometry import curve_is_finite, flatten_curve, sample_curve
 from .svg import _read_checked_svg
 
 _SVG_NS = "http://www.w3.org/2000/svg"
@@ -100,6 +108,14 @@ _HIDDEN_RE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.I)
 # A <style> rule for classes: ".a, .b { … }".
 _CSS_RULE_RE = re.compile(r"([^{}]+)\{([^}]*)\}")
 _CSS_CLASS_RE = re.compile(r"^\s*\.([\w-]+)\s*$")
+# A fill or fill-rule declaration, in a style attribute or a class rule.
+_FILL_DECL_RE = re.compile(r"(?:^|;)\s*(fill|fill-rule)\s*:\s*([^;]+)", re.I)
+# What an SVG fills when nothing says otherwise: black, nonzero.
+_DEFAULT_PAINT = (True, "nonzero")
+# Past these the fill-rule comparison is not made: an import this large is
+# not a logo, and the overlay of its rings would hold the window.
+_FILL_CHECK_MAX_RINGS = 5000
+_FILL_CHECK_MAX_POINTS = 300_000
 # Adobe Illustrator writes its SVG at 72 user units an inch, not CSS's 96.
 _ILLUSTRATOR_RE = re.compile(rb"Generator:\s*Adobe Illustrator|ns_ai\b|adobe\.com/AdobeIllustrator")
 
@@ -581,6 +597,136 @@ def _hidden_classes(root) -> frozenset:
     return frozenset(out)
 
 
+def _paint_decls(text: str | None) -> dict:
+    """The fill and fill-rule a declaration list sets: ``{"fill": "none"}``."""
+    return {k.lower(): v.strip().lower() for k, v in _FILL_DECL_RE.findall(text or "")}
+
+
+def _paint_classes(root) -> dict:
+    """The fill and fill-rule a <style> sheet's class rules set, by class
+    (Illustrator writes its fills so). Simple class rules only."""
+    out: dict = {}
+    for el in root.iter():
+        if _local(el.tag)[1] != "style" or not el.text:
+            continue
+        for selectors, body in _CSS_RULE_RE.findall(el.text):
+            decls = _paint_decls(body)
+            if not decls:
+                continue
+            for sel in selectors.split(","):
+                m = _CSS_CLASS_RE.match(sel)
+                if m:
+                    out.setdefault(m.group(1), {}).update(decls)
+    return out
+
+
+def _paint(elem, inherited: tuple, classes: dict) -> tuple[bool, str]:
+    """``(filled, rule)`` for *elem*: whether it is filled, and its fill rule,
+    "nonzero" or "evenodd". Each is inherited unless the element sets it: a
+    presentation attribute, then a class rule, then its own style, the last
+    winning, as CSS has it."""
+    own = {k: elem.get(k).strip().lower() for k in ("fill", "fill-rule")
+           if elem.get(k) is not None}
+    for cls in (elem.get("class") or "").split():
+        own.update(classes.get(cls, {}))
+    own.update(_paint_decls(elem.get("style")))
+    filled, rule = inherited
+    if own.get("fill", "inherit") != "inherit":
+        filled = own["fill"] != "none"
+    if own.get("fill-rule") in ("nonzero", "evenodd"):
+        rule = own["fill-rule"]
+    return filled, rule
+
+
+def _windings(ring, spots):
+    """The winding number of the closed polyline *ring* (an array of points,
+    the last on the first) about each of *spots* (an array of points)."""
+    import numpy as np
+    out = np.zeros(len(spots), dtype=np.int64)
+    step = max(1, 4_000_000 // max(1, len(ring)))      # a bounded work array
+    x0, y0 = ring[:-1, 0, None], ring[:-1, 1, None]
+    x1, y1 = ring[1:, 0, None], ring[1:, 1, None]
+    for a in range(0, len(spots), step):
+        x, y = spots[None, a:a + step, 0], spots[None, a:a + step, 1]
+        side = (x1 - x0) * (y - y0) - (x - x0) * (y1 - y0)
+        up = (y0 <= y) & (y1 > y) & (side > 0)
+        down = (y0 > y) & (y1 <= y) & (side < 0)
+        out[a:a + step] = up.sum(axis=0) - down.sum(axis=0)
+    return out
+
+
+def _even_odd_loss(curves: list, paints: list) -> tuple[float, float] | None:
+    """``(lost, ink)``: the area, mm², of the file's filled ENGRAVING shapes
+    that GuildModel's even-odd fill leaves out, and of their ink as the file
+    fills it; None when there is nothing to weigh.
+
+    *paints* holds, curve by curve, ``(element, filled, rule)``: the shape it
+    came from, numbered, and that shape's paint (_paint). The file's ink is
+    each shape's own rule over its own subpaths (nonzero: a winding number
+    other than zero; evenodd: an odd one), every shape's ink together, as a
+    renderer paints them one over another. GuildModel's is the parity over
+    every ring at once (``engrave_centerline.even_odd_regions``). Both are
+    read off the faces of one overlay of the rings, so they are measured on
+    the same lines. GuildModel's ink is never more than the file's: a point
+    with an odd count has a winding number other than zero."""
+    import numpy as np
+    from shapely.geometry import LineString
+    from shapely.ops import polygonize, unary_union
+
+    rings, owner, rules = [], [], {}
+    for c, (element, filled, rule) in zip(curves, paints, strict=True):
+        if c.layer != Layer.ENGRAVING or not c.closed or not filled:
+            continue
+        rings.append(c)
+        owner.append(element)
+        rules[element] = rule
+    if not rings or len(rings) > _FILL_CHECK_MAX_RINGS:
+        return None
+    bb = content_bbox(rings)
+    tol = max(0.01, math.hypot(bb[2] - bb[0], bb[3] - bb[1]) / 5000.0)
+    pts = [np.asarray(flatten_curve(c, tol), dtype=float) for c in rings]
+    keep = [i for i, p in enumerate(pts) if len(p) >= 4]
+    if not keep or sum(len(pts[i]) for i in keep) > _FILL_CHECK_MAX_POINTS:
+        return None
+    pts = [pts[i] for i in keep]
+    owner = [owner[i] for i in keep]
+    faces = list(polygonize(unary_union([LineString(p) for p in pts])))
+    if not faces:
+        return None
+    spots = np.asarray([(s.x, s.y) for s in (f.representative_point() for f in faces)])
+    areas = np.asarray([f.area for f in faces])
+    # every (face, ring) with a winding number other than zero; a ring is
+    # asked only about the faces whose spot lies in its box
+    at, whose, wind = [], [], []
+    for p, element in zip(pts, owner, strict=True):
+        k = np.flatnonzero((p[:, 0].min() <= spots[:, 0]) & (spots[:, 0] <= p[:, 0].max())
+                           & (p[:, 1].min() <= spots[:, 1]) & (spots[:, 1] <= p[:, 1].max()))
+        if not k.size:
+            continue
+        w = _windings(p, spots[k])
+        hit = w != 0
+        at.append(k[hit])
+        whose.append(np.full(int(hit.sum()), element, dtype=np.int64))
+        wind.append(w[hit])
+    if not at:
+        return None
+    at, whose, wind = np.concatenate(at), np.concatenate(whose), np.concatenate(wind)
+    # the file's ink: each shape's winding at a face, by that shape's rule
+    span = int(whose.max()) + 1
+    pairs, inverse = np.unique(at * span + whose, return_inverse=True)
+    summed = np.bincount(inverse, weights=wind).astype(np.int64)
+    odd_rule = np.asarray([rules.get(e) == "evenodd" for e in range(span)])
+    shape_of = pairs % span
+    inked = np.where(odd_rule[shape_of], summed % 2 != 0, summed != 0)
+    painted = np.zeros(len(faces), dtype=bool)
+    painted[(pairs // span)[inked]] = True
+    # GuildModel's: the parity over every ring at once
+    total = np.bincount(at, weights=wind, minlength=len(faces)).astype(np.int64)
+    ink = float(areas[painted].sum())
+    lost = float(areas[painted & (total % 2 == 0)].sum())
+    return (lost, ink) if ink > 0.0 else None
+
+
 _ALIGN = {"Min": 0.0, "Mid": 0.5, "Max": 1.0}
 _ALIGN_RE = re.compile(r"x(Min|Mid|Max)Y(Min|Mid|Max)$")
 
@@ -686,7 +832,11 @@ class _Walk:
     allowed: set
     active: Layer
     hidden_classes: frozenset = frozenset()
+    paint_classes: dict = field(default_factory=dict)
     curves: list[Curve] = field(default_factory=list)
+    # beside each curve: (the shape it came from, numbered; filled; fill rule)
+    paints: list = field(default_factory=list)
+    shapes: int = 0
     refiled: dict[str, int] = field(default_factory=dict)      # recognized name → count
     unsupported: dict[str, int] = field(default_factory=dict)  # tag → count
     merged: int = 0       # points within a hairline of the point kept before
@@ -699,7 +849,8 @@ class _Walk:
             return Layer(name), True
         return self.active, False
 
-    def shape(self, elem, tag: str, ctm: Affine, hint: str | None) -> None:
+    def shape(self, elem, tag: str, ctm: Affine, hint: str | None,
+              paint: tuple = _DEFAULT_PAINT) -> None:
         own = _layer_label(elem)
         name = own if own in ALL_LAYER_NAMES else hint
         layer, kept = self.target(name)
@@ -729,6 +880,8 @@ class _Walk:
         if not new:
             return
         self.curves.extend(new)
+        self.shapes += 1
+        self.paints += [(self.shapes, *paint)] * len(new)
         if not kept and name in ALL_LAYER_NAMES:
             self.refiled[name] = self.refiled.get(name, 0) + len(new)
 
@@ -773,14 +926,16 @@ def _walk(root, ctm: Affine, ctx: _Walk) -> None:
     the layer name of the groups above it. The descent keeps its own stack:
     groups nested a few thousand deep ran into Python's recursion limit, and
     the window said only "maximum recursion depth exceeded" (2026-10-29)."""
-    stack: list[tuple[ET.Element, Affine, str | None]] = [(root, ctm, None)]
+    stack: list[tuple[ET.Element, Affine, str | None, tuple]] = [
+        (root, ctm, None, _DEFAULT_PAINT)]
     while stack and not ctx.full:
-        elem, ctm, hint = stack.pop()
+        elem, ctm, hint, paint = stack.pop()
         ns, tag = _local(elem.tag)
         if ns not in ("", _SVG_NS):            # sodipodi:namedview and friends
             continue
         if tag in _SKIP or _hidden(elem, ctx.hidden_classes):
             continue
+        paint = _paint(elem, paint, ctx.paint_classes)
         ctm = _mul(ctm, _parse_transform(elem.get("transform")))
         if tag in _CONTAINERS:
             if tag == "svg" and elem is not root:  # a nested <svg> places its content at x, y
@@ -791,10 +946,10 @@ def _walk(root, ctm: Affine, ctx: _Walk) -> None:
             label = _layer_label(elem)
             if label in ALL_LAYER_NAMES:
                 hint = label
-            stack.extend((child, ctm, hint) for child in reversed(elem))
+            stack.extend((child, ctm, hint, paint) for child in reversed(elem))
             continue
         if tag in _SHAPES:
-            ctx.shape(elem, tag, ctm, hint)
+            ctx.shape(elem, tag, ctm, hint, paint)
             continue
         ctx.unsupported[tag] = ctx.unsupported.get(tag, 0) + 1
 
@@ -866,7 +1021,8 @@ def read_svg(path: str, active_layer: Layer, workspace_type: str = "front") -> S
         unit_notes.append("The file sizes itself in percent, which names no real "
                           "size: it was read at 96 px an inch.")
     ctx = _Walk(allowed=set(WORKSPACE_LAYERS.get(workspace_type, list(Layer))),
-                active=active_layer, hidden_classes=_hidden_classes(root))
+                active=active_layer, hidden_classes=_hidden_classes(root),
+                paint_classes=_paint_classes(root))
     _walk(root, _scale_m(sx, sy), ctx)
 
     meta = root.find(f"{{{_SVG_NS}}}metadata")
@@ -890,6 +1046,13 @@ def read_svg(path: str, active_layer: Layer, workspace_type: str = "front") -> S
         notes.append(f"{ctx.nonfinite} curve(s) whose numbers are not finite (NaN or "
                      "too large) were left out.")
     notes += _hairline_notes(ctx.merged, ctx.specks, scaled=False)
+    weighed = _even_odd_loss(ctx.curves, ctx.paints)
+    if weighed is not None and weighed[0] > 0.001 * weighed[1]:
+        notes.append(
+            "GuildModel fills ENGRAVING even-odd: where filled shapes here overlap, "
+            "or one lies inside another drawn the same way round, it cuts nothing "
+            f"({100.0 * weighed[0] / weighed[1]:.1f} % of the ink). Unite such "
+            "shapes in your editor (Path ▸ Union) before importing to keep that ink.")
     if ctx.full:
         notes.append(f"The import stopped at {_MAX_CURVES} curves; the rest of the "
                      "file was left out.")

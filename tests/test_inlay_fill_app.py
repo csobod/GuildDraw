@@ -282,14 +282,27 @@ def test_the_catalog_gathers_the_inlay_with_the_fills(fresh):
     _front_with_seats(fresh, (-12, -30), (12, -30))
     fresh._inlay_fill_show_chk.setChecked(True)
     cfg = fresh._prefs.setdefault("catalog_pdf", {})
-    was = cfg.get("include_fill", False)
-    cfg["include_fill"] = True
+    was = cfg.get("frame_style")
     try:
+        # hatched: the frame is no fill, and the inlays print over the hatch
+        cfg["frame_style"] = "hatched"
         fills = fresh._gather_catalog_fills()
+        assert len(fills["front"]["inlay"]) == 2
+        assert fills["front"]["frame"] is None
+        assert fills["front"]["hatch"] is not None
+        # filled, the Frame Fill off: the catalog's own color under the inlays
+        cfg["frame_style"] = "filled"
+        fills = fresh._gather_catalog_fills()
+        assert len(fills["front"]["inlay"]) == 2
+        assert fills["front"]["frame"]["brush"].color().name() == "#1a1a1a"
+        # line only: nothing under the line work
+        cfg["frame_style"] = "outline"
+        assert fresh._gather_catalog_fills() == {}
     finally:
-        cfg["include_fill"] = was
-    assert len(fills["front"]["inlay"]) == 2
-    assert fills["front"]["frame"] is None                   # Frame Fill is off
+        if was is None:
+            cfg.pop("frame_style", None)
+        else:
+            cfg["frame_style"] = was
 
 
 def test_the_catalog_paints_the_inlay_over_the_frame():

@@ -136,13 +136,14 @@ def test_a_run_fills_saves_backs_up_and_writes_the_pdfs(win, library):
 
 
 def test_a_run_never_writes_the_preferences(win, library):
-    # The hidden window forces "Include fill" on for the run and was never
-    # shown; neither may reach the maker's prefs file, not even as it closes.
+    # The hidden window takes the run's frame style and was never shown;
+    # neither may reach the maker's prefs file, not even as it closes.
     prefs_mod.save(win._prefs)
     on_disk = prefs_mod._FILE.read_bytes()
-    win._run_catalog_batch(str(library), BatchCatalogOptions(dry_run=True))
+    win._run_catalog_batch(str(library), BatchCatalogOptions(
+        dry_run=True, frame_style="hatched"))
     assert prefs_mod._FILE.read_bytes() == on_disk
-    assert win._prefs["catalog_pdf"]["include_fill"] is False
+    assert win._prefs["catalog_pdf"]["frame_style"] == "filled"
 
 
 def test_a_dry_run_writes_nothing(win, library):
@@ -180,12 +181,13 @@ def test_a_cancel_stops_before_the_next_file(win, library):
 
 def test_the_options_dialog_hands_back_what_it_shows(tmp_path):
     from framedraft.batch_catalog_ui import BatchCatalogOptionsDialog
-    last = {"color": "#445566", "opacity_pct": 80, "save_fill": False,
-            "temple_ghost_off": True, "out": ""}
+    last = {"set_fill": True, "color": "#445566", "opacity_pct": 80,
+            "save_fill": False, "temple_ghost_off": True, "out": ""}
     dlg = BatchCatalogOptionsDialog(None, str(tmp_path), last)
     opts = dlg.options()
     assert (opts.color, opts.opacity, opts.save, opts.temple_ghost_off,
             opts.dry_run, opts.out) == ("#445566", 0.8, False, True, False, None)
+    assert opts.frame_style is None               # the saved preference's
     dlg._out_edit.setText(str(tmp_path / "pages"))
     dlg._dry_chk.setChecked(True)
     assert dlg.options().out == str(tmp_path / "pages")
@@ -193,7 +195,39 @@ def test_the_options_dialog_hands_back_what_it_shows(tmp_path):
     remembered = dlg.remembered()
     assert remembered["library"] == str(tmp_path)
     assert (remembered["color"], remembered["opacity_pct"]) == ("#445566", 80)
+    assert remembered["set_fill"] is True
     dlg.deleteLater()
+
+
+def test_the_options_dialog_sets_no_fill_unless_asked(tmp_path):
+    """2.3.2: the pages are filled by the catalog's frame style, so a run
+    need not write a Frame Fill into the designs; the dialog starts with
+    that off, and says how the pages are drawn."""
+    from PySide6.QtWidgets import QLabel
+    from framedraft.batch_catalog_ui import BatchCatalogOptionsDialog
+    from framedraft.prefs import DEFAULTS
+    catalog = tmp_path / "book"
+    catalog.mkdir()
+    dlg = BatchCatalogOptionsDialog(None, str(tmp_path), dict(DEFAULTS["batch_catalog"]),
+                                    frame_style="hatched", catalog_dir=str(catalog))
+    opts = dlg.options()
+    assert opts.color is None and opts.inlay_color is None
+    assert opts.out == str(catalog)               # the catalog folder, once chosen
+    assert any("Hatched" in lbl.text() for lbl in dlg.findChildren(QLabel))
+    # nothing to save until something is set
+    assert not dlg._save_chk.isEnabled() and not dlg._color_btn.isEnabled()
+    dlg._fill_chk.setChecked(True)
+    assert dlg._save_chk.isEnabled() and dlg._color_btn.isEnabled()
+    assert dlg.options().color == "#000000"
+    dlg._dry_chk.setChecked(True)
+    assert not dlg._save_chk.isEnabled()          # Report only writes nothing
+    assert dlg.remembered()["set_fill"] is True
+    # a folder named last time wins over the catalog folder
+    dlg2 = BatchCatalogOptionsDialog(None, str(tmp_path), {"out": "/elsewhere"},
+                                     catalog_dir=str(catalog))
+    assert dlg2.options().out == "/elsewhere"
+    dlg.deleteLater()
+    dlg2.deleteLater()
 
 
 def test_the_progress_dialog_counts_logs_and_turns_cancel_into_close():
@@ -316,3 +350,116 @@ def test_a_read_only_design_is_left_alone_and_a_private_one_stays_private(win, l
             str(library), BatchCatalogOptions(color="#112233", opacity=0.5))
         assert report.updated == 1
         assert stat.S_IMODE(a.stat().st_mode) == 0o600
+
+
+# ── A run that sets no fill (2.3.2) ────────────────────────────────────────
+
+def test_a_run_that_sets_no_fill_writes_the_pages_and_leaves_the_designs(win, library):
+    """The catalog's frame style fills or hatches the page, so the designs
+    need not be touched: no fill is written, no backup made, and an outline
+    that does not close is a note, not a failure (its page is line work)."""
+    from framedraft.export.gdraw import load_gdraw
+    stamps = {n: (library / n).stat().st_mtime_ns for n in ("a.gdraw", "open.gdraw")}
+    report = win._run_catalog_batch(str(library), BatchCatalogOptions(color=None))
+    assert not report.sets_fill and report.ok
+    assert (report.updated, report.unchanged, report.pdfs) == (0, 2, 2)
+    assert {p.name for p in (library / "catalog").iterdir()} == {"a.pdf", "open.pdf"}
+    for name, stamp in stamps.items():
+        assert (library / name).stat().st_mtime_ns == stamp
+    assert not (library / "_backup").exists()
+    assert load_gdraw(str(library / "a.gdraw"))["front"]["fill"]["visible"] is False
+    notes = {v.name: v.notes for v in report.verdicts}
+    assert notes["a.gdraw"][0] == "→ a.pdf"                     # no word on a fill
+    assert "(outline open in front: line work only)" in notes["open.gdraw"]
+    summary = report.summary()
+    assert summary.startswith("2 PDFs written to ")
+    assert "had the fill" not in summary and "updated" not in summary
+
+
+def test_the_runs_style_is_the_pages_style(win, library, tmp_path):
+    """The saved style by default; the run's own when it names one. A hatched
+    page holds more drawing than a line-only one."""
+    sizes = {}
+    for style in ("outline", "hatched", None):
+        out = tmp_path / f"pages-{style}"
+        win._run_catalog_batch(str(library), BatchCatalogOptions(
+            color=None, out=out, only=("a.gdraw",), frame_style=style))
+        sizes[style] = (out / "a.pdf").stat().st_size
+    assert sizes["hatched"] > sizes["outline"]
+    assert sizes[None] != sizes["outline"]                      # filled, the default
+
+
+def test_the_summary_of_a_run_without_a_fill(tmp_path):
+    r = BatchCatalogReport(pdfs=3, unchanged=3, sets_fill=False, out_dir=tmp_path)
+    assert r.summary().splitlines()[0] == f"3 PDFs written to {tmp_path}."
+    r = BatchCatalogReport(pdfs=1, updated=1, sets_fill=False, dry_run=True,
+                           out_dir=tmp_path)
+    assert r.summary().splitlines()[0] == (
+        f"Report only, nothing written: 1 PDF would go to {tmp_path}. "
+        "1 design would be updated.")
+
+
+# ── the sweep's findings (2026-12-06) ──────────────────────────────────────
+
+def test_a_run_that_saves_nothing_does_not_say_it_updated_a_design(win, library, tmp_path):
+    """With Save off the fill reaches the page and never the file: the
+    summary said "1 design updated", and nothing had been written."""
+    stamp = (library / "a.gdraw").stat().st_mtime_ns
+    report = win._run_catalog_batch(
+        str(library), BatchCatalogOptions(out=tmp_path / "pages", save=False))
+    assert (library / "a.gdraw").stat().st_mtime_ns == stamp
+    first = report.summary().splitlines()[0]
+    assert "updated" not in first
+    assert "1 design takes the fill on its page only; not saved." in first
+    # a run with no fill, whose only change is a Ghost switched off, says the same
+    r = BatchCatalogReport(updated=1, pdfs=1, sets_fill=False, saved=False)
+    assert r.summary().splitlines()[0] == (
+        "1 PDF written. 1 design changed for its page only; not saved.")
+    # and a run that saves still says updated
+    assert BatchCatalogReport(updated=2, unchanged=1, pdfs=3).summary().startswith(
+        "3 PDFs written. 2 designs updated; 1 already had the fill.")
+
+
+def test_a_design_named_cover_or_back_never_replaces_the_catalogs_covers(win, tmp_path):
+    """Its page would be written as cover.pdf in the catalog folder: the
+    maker's own cover replaced, and the design bound as the cover."""
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    win._active_ws.add_curve(closed_diamond(0, 0, 40, layer=Layer.OUTLINE))
+    assert win._do_save(str(lib / "Cover.gdraw"))
+    assert win._do_save(str(lib / "back.gdraw"))
+    assert win._do_save(str(lib / "Clare.gdraw"))
+    pages = tmp_path / "Spring"
+    pages.mkdir()
+    (pages / "cover.pdf").write_bytes(b"%PDF-1.4 the maker's own cover")
+    report = win._run_catalog_batch(str(lib), BatchCatalogOptions(color=None, out=pages))
+    assert (pages / "cover.pdf").read_bytes() == b"%PDF-1.4 the maker's own cover"
+    assert not (pages / "back.pdf").exists()
+    assert (pages / "Clare.pdf").exists()
+    assert report.pdfs == 1
+    bad = sorted(report.problems)
+    assert len(bad) == 2
+    assert bad[0].startswith("Cover.gdraw:") and "taken for a catalog's cover" in bad[0]
+    assert bad[1].startswith("back.gdraw:") and "taken for a catalog's back" in bad[1]
+
+
+def test_the_pdf_folder_follows_the_catalog_folder_unless_another_was_named(tmp_path):
+    """The dialog offers the catalog folder, and remembered it as a folder
+    named: once the maker chose another catalog folder, the next run still
+    wrote into the old one."""
+    from framedraft.batch_catalog_ui import BatchCatalogOptionsDialog
+    old, new, own = (tmp_path / n for n in ("Spring", "Autumn", "pages"))
+    for d in (old, new, own):
+        d.mkdir()
+    dlg = BatchCatalogOptionsDialog(None, str(tmp_path), {}, catalog_dir=str(old))
+    assert dlg.options().out == str(old)
+    last = dlg.remembered()
+    dlg.deleteLater()
+    dlg = BatchCatalogOptionsDialog(None, str(tmp_path), last, catalog_dir=str(new))
+    assert dlg.options().out == str(new)                        # it follows
+    dlg._out_edit.setText(str(own))                             # a folder of its own
+    last = dlg.remembered()
+    dlg.deleteLater()
+    dlg = BatchCatalogOptionsDialog(None, str(tmp_path), last, catalog_dir=str(old))
+    assert dlg.options().out == str(own)                        # is kept
+    dlg.deleteLater()

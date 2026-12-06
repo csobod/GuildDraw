@@ -7,3 +7,9 @@
 PySide6==6.11.2
 ezdxf>=1.1
 shapely>=2.0
+# Combines the catalog's PDFs into one (File ▸ Catalog…). Pure Python, no
+# dependencies of its own; nothing in it connects to a network, and its one
+# call to an outside program is switched off where GuildDraw uses it
+# (framedraft/export/catalog_book.py; tests/test_catalog_book.py holds both).
+# One major version at a time: a new one is taken after those tests pass.
+pypdf>=7,<8

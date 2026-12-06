@@ -247,7 +247,16 @@ def _closed_chains(curves: list) -> list[list]:
     against the ends around it on a grid, and a piece no ring can pass
     through starts no walk and ends any walk that steps onto it (_bridges):
     every piece of an outline with a gap is one. The rings found are the
-    same, in the same order."""
+    same, in the same order.
+
+    At a fork the walk takes the lowest-numbered piece, and stops if that
+    is a spur (a bridge). With the fork late in the ring, every piece before
+    it walked round to the fork and stopped: 1.2 s at 2000 pieces, 20 s at
+    8000. Once the failed walks have cost as much as a look at every end,
+    the walks are worked out once for all (_DoomedWalks) and a walk known
+    to fail is not taken; the look is taken again only after the failed
+    walks have cost as much again, so it never adds more than the walks it
+    saves."""
     cache = _CHAINS.get()
     key = tuple(map(id, curves))
     if cache is not None and key in cache:
@@ -295,8 +304,15 @@ def _closed_chains(curves: list) -> list[list]:
 
     used: set = set()
     chains = []
+    doomed = None               # _DoomedWalks for the pieces used now, or None
+    wasted = 0                  # steps of failed walks since it was built
     for k in range(len(idx)):
         if k in used or k in bridges:
+            continue
+        if doomed is None and wasted >= len(pts):
+            doomed = _DoomedWalks(meets, used, bridges)
+            wasted = 0
+        if doomed is not None and doomed.fails(k):
             continue
         start, tip = pts[2 * k], 2 * k + 1
         chain, walked = [k], {k}
@@ -311,9 +327,105 @@ def _closed_chains(curves: list) -> list[list]:
         if len(chain) >= 2 and near(pts[tip], start):
             used.update(chain)
             chains.append([curves[idx[j]] for j in chain])
+            doomed = None           # built for the pieces used before
+        else:
+            wasted += len(chain)
     if cache is not None:
         cache[key] = chains
     return chains
+
+
+class _DoomedWalks:
+    """Which walks of _closed_chains fail, worked out at once for the pieces
+    used so far, without taking them.
+
+    Leave aside the pieces a walk has taken already, and the step from an
+    end is fixed: to the lowest-numbered end there of a piece neither used
+    nor the end's own, then on to that piece's other end; or nowhere, when
+    no such end is there or it is a bridge's. In the graph of those steps
+    each end points at one other, and the ends whose steps come to a stop
+    form trees, each stop a root. The real walk takes these same steps for
+    as long as none lands on a piece it has taken, the one thing that can
+    turn it aside; on a tree, that happens only on a path that holds both
+    ends of one piece. So a walk from piece k fails, for certain, when its
+    first tip (end 2k + 1) is on a tree, the path from there to the root
+    holds no piece twice, and no end on that path meets the walk's start
+    (none is one of ``meets[2k]``): it follows that path to its stop and
+    never comes back. Every other walk is taken as before."""
+
+    __slots__ = ("meets", "tin", "tout", "twice")
+
+    def __init__(self, meets: list, used: set, bridges: set):
+        n = len(meets)
+        self.meets = meets
+        nxt = [-2] * n          # the next tip; -1 a stop; -2 an end no walk reaches
+        for e in range(n):
+            if e >> 1 in used or e >> 1 in bridges:
+                continue
+            nxt[e] = -1
+            for f in meets[e]:
+                if f >> 1 not in used and f >> 1 != e >> 1:
+                    if f >> 1 not in bridges:
+                        nxt[e] = f ^ 1
+                    break
+        # 2: the steps from this end come to a stop; 3: they go round for ever
+        state = [0] * n
+        for e0 in range(n):
+            if state[e0] or nxt[e0] == -2:
+                continue
+            path, e = [], e0
+            while True:
+                if state[e]:
+                    end = 3 if state[e] == 1 else state[e]
+                    break
+                state[e] = 1
+                path.append(e)
+                if nxt[e] == -1:
+                    end = 2
+                    break
+                e = nxt[e]
+            for p in path:
+                state[p] = end
+        kids: dict = {}
+        for e in range(n):
+            if state[e] == 2 and nxt[e] >= 0:
+                kids.setdefault(nxt[e], []).append(e)
+        # each tree walked from its root: a path's ends are on the stack, and
+        # an end's interval holds those of every end whose path passes it
+        tin, tout, twice = [-1] * n, [-1] * n, [False] * n
+        on_path = [False] * n
+        clock = 0
+        for root in range(n):
+            if state[root] != 2 or nxt[root] != -1:
+                continue
+            tin[root] = clock
+            clock += 1
+            on_path[root] = True
+            stack = [(root, iter(kids.get(root, ())))]
+            while stack:
+                v, todo = stack[-1]
+                w = next(todo, None)
+                if w is None:
+                    stack.pop()
+                    on_path[v] = False
+                    tout[v] = clock
+                    clock += 1
+                    continue
+                tin[w] = clock
+                clock += 1
+                twice[w] = twice[v] or on_path[w ^ 1]
+                on_path[w] = True
+                stack.append((w, iter(kids.get(w, ()))))
+        self.tin, self.tout, self.twice = tin, tout, twice
+
+    def fails(self, k: int) -> bool:
+        """Whether the walk from piece *k* fails, for certain (see above)."""
+        t = 2 * k + 1
+        tin, tout = self.tin, self.tout
+        if tin[t] < 0 or self.twice[t]:
+            return False
+        return not any(tin[a] >= 0 and tin[a] <= tin[t] and tout[t] <= tout[a]
+                       for a in self.meets[2 * k])
 
 
 def _bridges(edges: list) -> set:

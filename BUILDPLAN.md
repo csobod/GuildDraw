@@ -3578,7 +3578,585 @@ environment to the pin** (`pip install -r requirements.txt`), so what is seen
 here is what ships.
 
 Version 2.3.1, `docs/RELEASE-v2.3.1.md`, the README, the user guide and the
-IT notes.
+IT notes. **2.3.1 was drafted and never published:** the maker tested it on
+Windows, found it good, and asked for the round below before any build went
+out. Its notes became `docs/RELEASE-v2.3.2.md`, which covers both rounds.
+
+## 2.3.2 — the catalog, a page that is not bare lines, the temples' link (2026-12-04)
+
+Three asks from the maker, after the Windows test of 2.3.1. GuildModel stays
+at 2.3.2 and is rebuilt beside this; GuildDraw skips 2.3.1 to match it.
+
+**The temples' blank link.** "Link the temple guides (by default) so that if
+we change the stock size in one, it will change in the other", done as
+GuildModel's temples link is, "very cleanly and simply in the GuildDraw
+sidebar". One chain switch in the Stock Blank section, on the temple tabs
+only, in a row of its own (*Both temples: Linked* / *Unlinked*): the A/B chain
+in the Boxing section spans its two fields, and a chain spanning Width and
+Height here would have read as an aspect lock. `MainWindow.
+_temple_blanks_linked`; the two size handlers call `_follow_temple_blank`,
+which sizes the other temple's guide and its swatch scale. Linking again
+gives the other temple this tab's size and says so in the status bar; nothing
+is asked (GuildModel asks, because its link copies a whole tab of settings;
+here it is two numbers, shown in the message). The link is the design's: the
+`.gdraw` manifest carries `temple_blanks_linked`, and a reader that finds no
+word decides by whether the blanks match (GuildModel's rule for
+`temples_linked`). `_resolve_temple_blank_link` runs at New and at every
+open: linked when the two blanks are the same size unless the file says they
+were set apart, and never linked while they differ, so opening a file
+changes nothing in it. Preferences ▸ Temple blank still sets both temples,
+linked or not. Guide sizes are not on any undo stack, so there was nothing
+to add there. GuildModel's reader ignores the new manifest key.
+`tests/test_temple_blank_link.py`.
+
+**The catalog.** "Some form of a catalog management system": a folder of PDFs
+the maker points to, a `cover.pdf` and a `back.pdf` left there or generated,
+and the export of "a current catalog" with the cover first and the back last.
+
+- `export/catalog_book.py`, without Qt: `scan` (the folder's PDFs in natural
+  order; the covers matched without regard to case and never pages; an
+  exported catalog recognized by `/GuildCatalog` in its document information
+  and skipped, so a catalog saved into its folder does not nest), `arrange`
+  (the remembered order; while it is still the natural one a new file slots
+  in by name, and once dragged new files join at the end) and `combine`
+  (the cover, the pages, the back; a page of another size fitted onto the
+  catalog's paper, centered and whole, the page's own `/Rotate` drawn into
+  the placement; a file that cannot be read named and left out; written
+  beside its place and moved there whole).
+- **pypdf** does the combining (`pypdf>=7,<8`): pure Python, BSD 3-Clause, no
+  dependencies of its own. Qt cannot merge PDFs, QtPdf is excluded from the
+  bundle and would only rasterize, and a hand-written merger would have to
+  read every PDF dialect a maker's cover might be saved in. Nothing in pypdf
+  imports a module that connects; `tests/test_catalog_book.py` scans its
+  source and its import for that, the way `test_update_notice.py` scans
+  ours. **It can start a process, in one place:** a JBIG2-compressed stream
+  goes to a `jbig2dec` program when the computer has one (`pypdf/filters.py`).
+  The IT notes promise that GuildDraw starts none, so every use of pypdf
+  runs inside `catalog_book._pdf_library`, which sets
+  `jbig2dec_binary=None` for the call; such a stream is then an error and its
+  file is reported and left out. The tests hold that nothing is started even
+  with the program configured, and that `filters.py` stays the only module of
+  pypdf that could start one. A file that fails partway is built in a writer
+  of its own first, so none of its pages reach the catalog. Its license text
+  ships in `resources/licenses/`. `build_common.py` names its submodules (it
+  is imported inside functions).
+- `export/catalog_cover.py`: the cover (the seal, a title, a short rule, a
+  subtitle, as one centered block; the seal alone and larger without a
+  title) and the back (the seal small, one line), with a fine frame rule,
+  on the catalog page's paper. Colors: the dark scheme's gray
+  (`chrome.panel`, `#2a2a2a`) and the light scheme's yellow (`chrome.bg`,
+  `#ffd580`), one way round or the other, at their shipped values. The
+  lettering is the shipped Noto Sans, sized in device pixels.
+- **The seal is painted from its own paths, not by `QSvgRenderer`.** Found by
+  rasterizing the first cover PDF: the lettering was bold and the ruler had
+  lost its graduations, though a preview image was right. In the page's
+  content stream each of the seal's twenty filled shapes was followed by its
+  own outline, stroked one unit wide and written as a fill in the same
+  color, although the artwork says `stroke:none` (and the same with that
+  property removed). The likely cause, not traced into Qt's source: QtSvg
+  gives a shape with no stroke a pen whose brush is empty rather than no
+  pen, and the PDF engine strokes it all the same. An image is not affected,
+  which is why the splash screen never showed it.
+  `catalog_cover.seal_shapes` reads the SVG's 183 paths (move,
+  line, horizontal, vertical, cubic, close; translate and matrix) and
+  `draw_seal` fills and strokes them directly. The cover went from 205 KB to
+  63 KB. **Anything else that paints an SVG into a PDF through
+  `QSvgRenderer` has the same fault** (GuildBook's invoice seal, if it is
+  drawn that way; not checked here).
+- `catalog_ui.py`, *File ▸ Catalog…*: the folder (*Choose…*, *Open Folder*),
+  the pages (a tick to keep one in, a drag to move one; the move is done by
+  hand in `dropEvent`, since a row Qt moves comes back as a new item that
+  takes drops), *Add Current Design*, *Sort by Name*, *Refresh*, the cover
+  and back with their wording and colors and *Generate*, the fit option and
+  *Export Catalog…*. Nothing is kept in the maker's folder but PDFs: the
+  order, the pages left out and the wording are `prefs["catalog"]`. No
+  thumbnails: QtPdf stays out of the bundle. *File ▸ Add This Design to the
+  Catalog* is the one-step form; *PDF for Catalog…* starts in the folder;
+  *Catalog PDFs for a Folder* writes there.
+
+**The catalog page.** "We do not want a default of just a line; users may be
+turned off": `catalog_pdf.frame_style`, *Filled* (the default), *Hatched* or
+*Line only*, in place of `include_fill` (off by default).
+
+- *Filled* prints each workspace's own Frame Fill where it shows and
+  `catalog_pdf.fill_color` (`#1a1a1a`, the page's ink) where it does not, so
+  every page is filled. It is the default because it respects what the
+  design shows on the canvas (a maker who gave a design an acetate swatch
+  sees it) and because it is what the maker's own catalog already is.
+  *Hatched*: lines rising to the right at 45°, 0.9 mm apart and 0.16 mm
+  heavy on paper whatever the page's scale, on one lattice for the front and
+  the temples, clipped to the frame's shape. The shape is the scene's fill
+  path whether or not the Frame Fill is shown (`FrameScene.
+  frame_shape_path`). The Inlay and Lens Fills print as the canvas shows
+  them, except under *Line only*.
+- **A preferences file from before** carries `include_fill` and no style. Off
+  was the shipped value and is written into every file at the first OK, so
+  it cannot be read as a wish for bare lines: either way the style is the
+  default, and the old key is dropped (`prefs._retire_include_fill`).
+- The caption's default face is **Noto Sans** (it was Courier New, which a
+  Linux computer lacks, so the page differed by platform). The families
+  named are the face on show and then the two shipped ones, so a glyph the
+  face lacks (the boxing square) comes from a face that is there. A chosen
+  face this computer lacks is stood in for by a typewriter face, as it
+  always was: the maker's own stored Courier New has printed in a monospace
+  on Linux all along, and still does. The caption is
+  sized in device pixels: a point size goes by the device's stated
+  resolution, and on a preview image the caption was half its printed size.
+  12 pt, from 11. The line weight (0.6 mm, shared with the 1:1 PDF and
+  print), the margins and the gaps were looked at on the corpus's pages and
+  left.
+- *Catalog PDFs for a Folder* forced `include_fill` on and set a Frame Fill
+  in every design. It now draws in the saved style (the window says which)
+  and sets a fill only when asked: `BatchCatalogOptions.color` may be None,
+  `frame_style` names a run's own style, and the dialog has a *Set* box for
+  the Frame Fill, off by default. `scripts/batch_catalog.py` keeps its
+  behavior (it sets the fill and draws *Filled*; `--style` names another).
+
+Tests: `test_temple_blank_link.py`, `test_catalog_book.py`,
+`test_catalog_cover.py`, `test_catalog_ui.py`, and the frame-style, hatch,
+caption and migration tests in `test_catalog_pdf.py` and
+`test_batch_catalog.py`. Version 2.3.2, `__release_date__` 2026-12-04,
+`docs/RELEASE-v2.3.2.md`, the README, the user guide and the IT notes.
+
+**Open.** No thumbnails or preview of a page in the Catalog window. The
+catalog's order is one list for one folder: a second folder starts by name.
+The cover has one layout. Whether *Hatched* should be the default is the
+maker's eye to settle; it is one line in `prefs.DEFAULTS`.
+
+## 2.3.2 — the sweep's catalog findings, and four cheap ones (2026-12-05)
+
+From `Programs/HANDOFF-efficiency-and-open-findings-2026-12-05.md`: the
+sweep's Catalog 1 to 4 and Styles 1, which were to hold the release, and the
+report's D1, D3, D4 and D10. Each was written as a failing test first. The
+times are from the Linux machine, each pair run back to back with another
+job running beside it (the report's own figures were taken on AC power with
+the machine idle, and are lower all round); the scripts are the attic's
+`gd-perf/`, with `m_fit.py` and `m_batch.py` added for the two that had none.
+
+**Catalog 1: a fitted page is placed as a form.** `catalog_book._fit_onto`
+merged the page into the sheet's own drawing (`merge_transformed_page`). A
+PDF pattern is anchored to the page or the form that owns it, not to the
+scale in force where it is used, so a Lens Fill gradient shifted or went
+flat and a swatch's tiles kept their old size. The page is now a Form
+XObject (its drawing whole, its resources cloned, `/BBox` its crop box, its
+`/Group` carried) drawn once by the sheet: `q a b c d e f cm /Fit0 Do Q`.
+The placement matrix is the one it was. The drawing is copied, not parsed,
+which is the report's D7 as well:
+
+| 48 corpus pages onto letter | Before | After |
+|---|---|---|
+| Fitted | 1.38 to 1.53 s (29 to 32 ms a page) | 0.12 to 0.14 s (2.5 to 2.8 ms a page) |
+| The file | 2013 KB | 921 KB |
+| Unfitted, for scale | 0.07 s (1.6 ms a page) | the same |
+
+Annotations, decided: pypdf's merge carried every annotation, moved. By
+hand, a fitted page keeps its **web links** (a link whose action is an
+address), moved and scaled with it, so the address on a cover made elsewhere
+still answers a click. Comments, form fields and links into the page's own
+file are left behind on a fitted page: they are not part of a printed sheet,
+a jump would point at a page of another file, and moving an appearance
+stream needs pypdf's private code. An unfitted page keeps everything.
+Tests: the form's structure; a page drawn by Qt with a gradient and a tiled
+texture, fitted and read back as a picture through QtPdf (skipped where
+QtPdf is absent); the link's rectangle, for a link that is an object of its
+own and for one written in line in the page's list (pypdf gives a copy of
+the second no reference at all, and so with resources written in line: the
+whole suite caught that, `_copied_into`). Checked by hand the same way for
+the four turns with and without an inset crop box.
+
+**Catalog 2: the export cannot replace what it is made of.** The guard
+compared path strings against the ticked pages. `CatalogDialog._clash`
+refuses a name that is the same file (`catalog_book.same_file`:
+`os.path.samefile`, so a link, another case or another Unicode form is the
+same file) as any page, ticked or not, or a cover; in the catalog folder it
+refuses the names `cover.pdf` and `back.pdf` in any case, and a PDF there
+that is not an exported catalog (a page that arrived since the last read).
+`combine` itself raises `ValueError` when its output is one of its inputs.
+
+**Catalog 3: Generate asks about a cover that has just arrived.** `_generate`
+reads the folder again before it looks for a cover. The window also reads it
+again when it comes back to the front (`QEvent.WindowActivate`), but only
+when `catalog_book.folder_stamp` (each PDF's name, size and time; no PDF is
+opened) differs from the last read, so coming back from a message box costs
+nothing; the selection and the status line are kept. The cover, the back and
+a design's page (*Add Current Design*, *Add This Design to the Catalog*,
+*PDF for Catalog…*) are written through `_atomic_write`: beside their place,
+then one `os.replace`.
+
+**Catalog 4.** `test_open_folder_asks_the_system_for_the_folder` compares
+`Path` objects (Qt spells a Windows folder with forward slashes). Read, not
+run on Windows.
+
+**Styles 1: *Print the scale* prints.** The note's box was 20 device pixels
+high: 3.4 mm on a 150 dpi preview, 0.42 mm at a PDF's 1200 dpi, where the
+lettering was clipped away (at HEAD too). `_SCALE_NOTE_MM = 4.0`. Tests: the
+paint at 150 and 1200 dpi, and a real PDF read back as a picture.
+
+**D1: Preferences ▸ OK.** `look.apply` set the palette and the stylesheet at
+every OK, and Qt polished about 590 widgets again. Each is now set only when
+it differs from the application's own (the sheet names only shipped files,
+so the same text is the same look). Preferences opened and accepted with
+nothing changed: 993 to 1013 ms before, 191 to 251 ms after, of which the
+dialog's own construction is about 90 ms and the OK about 107 ms. A real
+change of mode is as it was (about half a second). `tests/test_look.py`: the
+same look applied again sends no style or palette event and leaves the same
+picture; another mode is still applied; a platform palette put back under
+the same sheet is replaced. **`look.py` is the module GuildModel carries
+too; its copy needs the same four lines to stay in step** (GuildModel
+already restyles only on a change, at the call).
+
+**D3: the Layers panel's tips.** `tooltips.WrappedTips` remembers a wrapped
+tip by its text, the line length and the font (the metrics' own equality:
+the same font and no other, so what comes back is what `format_tooltip`
+gives). The window keeps one for the panel. Rebuild 12.9 → 2.3 ms; a tab
+switch 29.9 → 19.9 ms; undo or redo 27.3 → 16.6 ms. `format_tooltip` is
+unchanged; `WrappedTips` is an addition GuildModel's copy of the module does
+not have yet.
+
+**D4: the fills held during a load.** `FrameScene.fills_held()`; inside it a
+rebuild asked of a fill is noted, and each fill noted is rebuilt once when
+the hold ends. `_load_ws_data` runs its steps (`_load_ws_data_steps`) inside
+one. A fill switched on during the hold is still resolved on the spot, since
+the loader needs the answer, and then owes nothing. One open of the heaviest
+corpus design over itself: the Frame Fill computed 25 times (9.9 ms) before,
+3 times (7.1 ms, once a tab) after; the open 50 → 41 ms, and 52 → 37 ms with
+D3. *Catalog PDFs for a Folder* over 48 corpus designs: 1344 computations
+and 1.57 s before, 432 and 1.34 s after, the pages' drawing identical byte
+for byte (a digest of every content stream). That is 15 %, not the 45 % the
+report expected: the 19 computations saved a tab were of an empty scene and
+cheap, and the 6 a design that remain are the batch's own (`frame_shape_path`
+to ask whether the frame closes, `fill_paint_spec` to paint it), which a hold
+on the load does not reach.
+
+`tests/test_fill_hold.py` opens each of eight kinds of design over each of
+three, held and step by step, and compares what is on, shown and painted:
+identical. Two things differ, both knowingly. (1) Step by step, a fill left
+on by the design before was paused as "no OUTLINE to fill" while the scene
+was empty, and the status bar said so for a moment at every open; held, it
+is paused only if the design as loaded does not close, and the reason given
+is the true one. (2) The scene's note of which fills are paused (read by
+nothing but the rule that the maker is told once) could keep the lens fill
+from that empty moment when the file then hid the LENS layer; held, it does
+not.
+
+**D10: a wait cursor.** `framedraft/busy.py`, `busy_cursor(when=True)`: the
+wait cursor for a block, put back by a `finally`; never around a question.
+Used where a real change of look is applied at Preferences ▸ OK (not while
+"Apply to the Open Design?" is asked), round `combine` in Export Catalog,
+and round the Offset's fit when the curve has more than 100 nodes (about
+1.2 ms a node). Tests hold the cursor up during each and down after, a
+failure included. **Not seen on a screen:** the suite runs off screen, where
+a cursor has no picture. `setOverrideCursor` takes effect at once on
+Windows, macOS and X11; on Wayland the request may wait for the event loop,
+in which case the cursor would change late or not at all for a short block.
+Worth one look by the maker.
+
+The whole suite, off screen on Linux: 1660 passed, none skipped.
+
+**Left.** Catalog 5 to 14 and Styles 2 to 9 of the sweep. Of those,
+Catalog 12 (a refresh reads every PDF whole) matters a little more now that
+the window can read the folder again on its own, which is why it does so
+only when the folder's stamp has changed. All taken up in the next round.
+
+## 2.3.2 — the rest of the sweep, and the report's speed items (2026-12-06)
+
+From `Programs/HANDOFF-2.3.2-sweep-2026-12-04.md` (Catalog 5 to 14 and its
+minor bullet; Styles 2 to 8) and `Programs/REPORT-open-findings-and-efficiency-2026-12-05.md`
+(D2, D5, D6, D8, D9; A3). Each was written as a failing test first, except
+where a test held behavior already right, as said. Times are from the Linux
+machine with other jobs beside it; each before-and-after pair was run back
+to back in one process (the old code copied into the script and swapped in),
+from scratch copies of the attic's `gd-perf/` scripts.
+
+**Catalog 5: the window fits 1366 × 768.** The body is a `QScrollArea`
+(minimum 260 px, no frame), the buttons outside it; the window opens at the
+content's height up to 760 px; the list's minimum is 160 px.
+`test_the_window_fits_a_small_screen`.
+
+**Catalog 6: a long report.** `CombineReport.summary(limit)` names five files
+of each kind (`_REPORT_NAMES`) and "and N more"; `_warn_report` puts the
+whole list in `setDetailedText`. A folder gone at export is said once, the
+window reads the folder again, and nothing is combined.
+`test_a_long_report_does_not_grow_the_window`,
+`test_an_export_from_a_folder_that_is_gone_says_so_once`.
+
+**Catalog 7: each folder its own.** The maker's decision: the order, the
+pages left out and the export path are kept per folder, in
+`prefs["catalog"]["folders"]`, keyed by `catalog_book.folder_key`
+(absolute, normalized, case-folded where the system folds case).
+`prefs._catalog_by_folder` moves the single set kept before to its folder;
+`catalog_ui.folder_state` reads one. Five assertions of `test_catalog_ui.py`
+that read `prefs["catalog"]["order"]` and the like now read
+`folder_state(...)`: the same values, kept elsewhere.
+`test_each_folder_keeps_its_own_order_pages_left_out_and_export_path`,
+`test_the_one_order_kept_before_goes_to_its_folder`. The whole suite found
+`catalog_prefs` merging shallowly: preferences without the table, or sharing
+the defaults' own, gave the window the shipped table itself, and one folder's
+order went into every later window's defaults. It hands out a deep copy;
+`test_the_window_never_writes_into_the_shipped_defaults`.
+
+**Catalog 8: a page left out stays out.** `_left_out_kept` keeps a
+remembered name while its file is absent or unreadable; `_order_kept` puts
+an absent name back after the name it followed.
+`test_a_page_left_out_stays_out_while_it_is_unreadable_or_away`.
+
+**Catalog 9: a damaged `/Info`.** The catalog mark is read in its own `try`
+(`_marked`), so a PDF whose document information is not a dictionary is a
+page, not a page that "cannot be read" and is bound anyway.
+`test_a_page_whose_document_information_is_damaged_is_a_page`.
+
+**Catalog 10: protected PDFs.** `_unlock` decrypts with the empty password,
+says "it is locked with a password" when that fails, and reads the first
+page's drawing to find out whether pypdf can decrypt it at all; a
+`DependencyError` (AES without the `cryptography` package, which is not
+shipped) becomes "it is protected by encryption that GuildDraw cannot open;
+save a copy without protection". `_reason` passes a reason that begins "it "
+through as it is.
+`test_a_protected_pdf_is_named_as_protected_not_with_a_developers_message`.
+
+**Catalog 11 and Styles 5/6: Catalog PDFs for a Folder.** A design named
+`cover` or `back` (any case) raises in `run_batch_catalog` and is reported:
+its PDF would be taken for a catalog's cover or back. My decision: refused
+in any output folder, since any folder can become a catalog. `batch_catalog_ui`
+forgets a remembered output folder that was the catalog folder
+(`_out_remembered`, by `folder_key`), so it follows a new catalog folder; a
+folder picked by hand stays. The summary says "for its page only; not
+saved" when Save is off (`BatchCatalogReport.saved`).
+`test_a_design_named_cover_or_back_never_replaces_the_catalogs_covers`,
+`test_the_pdf_folder_follows_the_catalog_folder_unless_another_was_named`,
+`test_a_run_that_saves_nothing_does_not_say_it_updated_a_design`.
+
+**Catalog 12 = D8: reading the folder.** `PdfReader(path)` reads the whole
+file into memory; `_reading` opens a file handle instead, and raises pypdf's
+`maximum_declared_stream_length` (75 MB) to the file's size for that file,
+so a page the folder lists as fine is bound (a 150 MB image was listed, then
+refused). My decision: the limit is the file's size, since no stream can
+declare more than its file holds honestly. Ten 26 MB PDFs, back to back:
+
+| | Before | After |
+|---|---|---|
+| Scan (list the folder) | 45 ms; the program 53 → 567 MB | 6 ms; 53 → 77 MB |
+| Combine the ten | 151 to 156 ms, peak 618 MB | 130 to 133 ms, peak 333 MB |
+
+`test_reading_the_folder_does_not_read_each_pdf_whole` (tracemalloc peak
+under 2 MB for an 8 MB file), `test_a_file_the_folder_lists_as_fine_is_bound`.
+
+**Catalog 13.** `natural_key` takes `isdecimal`, not `isdigit` ("²" and "①"
+are digits to `isdigit` and not to `int`).
+`test_a_name_with_a_superscript_or_a_circled_digit_sorts`.
+
+**Catalog 14.** `catalog_ui.file_name_from(title)`: `\ / : * ? " < > |` and
+control characters become a space, runs of space close up, ends lose spaces
+and dots. `test_the_suggested_name_is_a_file_name_whatever_the_title`.
+
+**The minor bullet.** (a) `cover.pdf` beside `Cover.PDF`: `scan` sorts the
+candidates (natural key, then the lower-case name first), so `cover.pdf` is
+bound on every system, and the other is in `CatalogFolder.unused`, named
+under the list. `test_a_second_cover_under_another_case_is_named_not_silently_unused`,
+`test_a_second_cover_is_named_in_the_window`. (b) IT-NOTES on temporary
+files: already right since the D-round's wording (`.tmp` beside the file);
+unchanged. (c) IT-NOTES on JBIG2 was broader than the behavior: image data
+is copied, never decoded, so a JBIG2 scan is bound as it is, fitted or not;
+only a page's drawing is decoded, which JBIG2 never compresses. The notes
+and `catalog_book`'s docstring say that now;
+`test_a_jbig2_image_is_bound_untouched_and_nothing_is_started`. (d) A
+catalog re-saved by another program loses its mark: not fixable reliably
+(the mark is ours, and another program may drop it). A known issue.
+
+**Styles 2: the caption face.** The maker's decision: a preferences file
+whose caption font is Courier New takes Noto Sans, in the migration that
+retired `include_fill` (`_retire_include_fill(prefs, raw)`: only when the
+file has no `frame_style`, that is, from before 2.3.2). The assertion in
+`test_a_preferences_file_from_before_takes_the_filled_style` changed from
+"Courier New" to "Noto Sans" by that decision.
+`test_the_old_caption_face_is_the_old_default` (four cases). The notes say a
+caption font of Courier New is taken as the old default.
+
+**Styles 3: the page's own layers.** `_gather_catalog_fills` gives a
+component a frame shape only when OUTLINE is among that component's page
+layers; `FrameScene.frame_shape_path` includes an OUTLINE hidden on the
+canvas (`_compute_fill(outline_hidden_too=True)`), and `fill_paint_spec(path)`
+paints a given shape in the design's own fill. My decision: only the frame
+follows the page layers; the inlay and lens tints print as before, so a
+temple's inlays do not vanish from a page that prints no LENS.
+`test_filled_and_hatched_follow_the_pages_own_layers`,
+`test_an_outline_hidden_on_the_canvas_is_filled_as_it_is_printed`.
+
+**Styles 4: line work in a filled frame.** The maker's decision: under
+Filled, every curve is drawn in ink, then the curves inside the frame other
+than OUTLINE and LENS are drawn again, clipped to each fill region (the
+frame less its inlays, each inlay), in `contrast_stroke(fill_tone(...))`:
+paper or ink, whichever has the larger WCAG contrast ratio with the fill's
+tone (a swatch by its mean, a gradient by its stops' mean, the color with
+its opacity over the paper or the frame under it). Hatched and Line only
+are unchanged. `test_line_work_inside_a_dark_fill_is_drawn_in_the_paper_color`,
+`test_line_work_inside_a_light_fill_stays_ink`,
+`test_hatched_and_line_only_keep_their_ink`,
+`test_the_stroke_is_the_one_that_reads_on_the_fill`. The eight corpus
+fronts rendered as a black frame: the line work reads white.
+
+**Styles 7: the link and an empty temple.** A temple opened from an SVG
+beside an empty one starts Linked only if the two blanks agree:
+`_resolve_temple_blank_link` already did so; held by
+`test_a_temple_opened_from_an_svg_is_linked_only_if_the_blanks_agree`.
+Linking from the empty temple's tab (no curves; my reading of "empty") now
+gives the empty one the drawn one's size, and the tab's fields show it.
+`test_linking_from_the_empty_temple_gives_it_the_drawn_ones_size`.
+
+**Styles 8.** IT-NOTES says "Since 2.3.2".
+
+**D2: View Formed bends only what moved.** `_formed_entries` keeps, in
+`ws.formed_cache`, the map (rebuilt when its key changes: the front's
+`ThermoformParams` and its lenses' geometry keys, or the temple's resolved
+`TipBend`) and each curve's bent polyline under its `_geometry_key`; a Ghost
+twin by its geometry, a text by its fields. `FormedOverlay.set_entries`
+keeps an item whose polyline list is the very one it was made from, in the
+same pen, makes the rest and stacks each new one under the items after it
+(`stackBefore`), so the paint order is the drawing's; a change in the order
+of the kept ones makes all anew. `FrameScene._fade_item` read `FLAT_FADE`
+through a local import, 380 times a refresh. Drag of a node of an engraved
+temple (383 curves, 8058 nodes), back to back over two rounds:
+
+| | Before | After | Ratio |
+|---|---|---|---|
+| A middle node (the bend unchanged) | 65.6 ms a step | 21.8 ms | 3.0 |
+| The tip node (the bend changes) | 66.2 ms | 67.9 ms | 0.97 |
+
+The prototype reached 18 ms by marking curves dirty from `refresh_curve`;
+comparing geometry keys costs about 3 ms more at 8000 nodes and does not
+depend on every edit passing through one call. A drag that moves the bend
+bends every curve, as it must. `test_view_formed.py`: five tests (a moved
+curve alone is flattened, the others' items kept and the new one stacked in
+place; a changed bend bends all; a new pen or a removed curve; a text
+outlined again only when it changes; the front's lenses kept while another
+curve moves, all formed again when a lens moves). Note: `scene.items(order)`
+in a scene with no index lists items in no order; the test asks by area.
+
+**D5 and D6** (a fork's work, reviewed). D6: `fitting.py`'s inner loops
+(`_chord_param`, the least-squares sums, `_reparameterize`, `_max_error`)
+work on an (n,2) array, and `_fit_span` hands each half of a split on as a
+view; the corner search, the budget's measure and `_prep`'s duplicate check
+are vectorized too. Each sample is worked with the same operations in the
+same order as the loops, and every sum is added in order (`np.cumsum`); only
+`np.hypot` and `np.arctan2` may differ from `math`'s in the last bit. A span
+under `_ARRAY_MIN_POINTS = 24` samples stays a list (numpy's cost a call made
+a cornered outline's Rebuild three times slower). Against the old engine on
+1,466 real fits (the corpus's offsets at ±0.5, ±1 and ±2 mm, Rebuild by
+tolerance and by count, 138 OMA traces): 1,196 bit-identical, none with
+another node count, the worst control point 6e-14 mm away; on 208 synthetic
+fits one 60-sided polygon put a split one sample over, where two samples
+tied for the worst to the last bit: the same count and deviation. No fit
+test was loosened. Back to back (old/new): a fit of 2,000 points 159/36 ms,
+8,000 points 619/57 ms; an offset of a 400-node trace 758/123 ms (6.2),
+1,600 nodes 3,088/448 ms (6.9); 250 points and the budget mode on short
+spans unchanged. `tests/test_fit_numpy.py`. D5: `dxf_import.dense_polylines`
+picks a straight polyline of `DENSE_VERTICES = 200` vertices or more;
+`fit_dense_polyline` fits it with the fewest nodes that keep
+`POLYLINE_FIT_MM = 0.01` both ways (every vertex from the curve, every point
+of the curve, 64 to a segment, from the polyline), tried at the guarantee
+first and tightened by 0.7 at most twice; a run over 0.5 mm is sampled along
+its length so a straight side cannot bow unseen; a polyline no try improves
+is kept as drawn. `import_dxf` is unchanged; the window asks once a file
+(`_ask_dxf_fit`) and fits under the wait cursor. The 2,000- and 8,000-vertex
+lens and outline come in at 66 and 90 nodes: a node drag 27.1 → 5.6 ms and
+90.2 → 5.8 ms; with fills and View Formed 86.6 → 18.4 ms and 402 → 17.6 ms;
+the import 0.16 to 0.21 s longer for the fit; save 115 → 18 KB and
+425 → 18 KB. `tests/test_dxf_fit_offer.py`.
+
+**The Offset's wait cursor follows D6.** `_BUSY_NODES` 100 → 300: an offset
+now costs about 0.3 ms a node (39 ms at 100 nodes, 76 at 240, 117 at 400),
+so the cursor flickered at every keystroke below 300.
+`test_the_offset_of_a_dense_curve_waits_and_a_plain_one_does_not` now
+offsets a 320-node curve for the wait and adds a 240-node one that does not
+wait: its inputs changed, not what it asserts.
+
+**D9: the history is pickled.** A step was `copy.deepcopy` of the tab's
+curves, dims and texts. `WorkspaceState._packed` pickles them (or the live
+lists, with no copy first) under `"packed"`, beside the snapshot's other
+keys (the Ghost's `"mirror"`, which callers still set on the top step);
+`_unpacked` gives new objects back for `restore_snapshot`. `take_snapshot`
+(bookmarks, take-then-push) is a pickle round trip, still a deep copy.
+Nothing pickled leaves memory; IT-NOTES says so beside "no pickle of user
+files". The engraved temple, back to back over three rounds:
+
+| | Before | After | Ratio |
+|---|---|---|---|
+| A step | 41.6 ms | 5.1 ms | 8.2 |
+| Held a step | 1.57 MB (157 MB at 100) | 0.33 MB (33 MB) | 4.7 |
+| An undo | 79.6 ms | 46.2 ms | 1.7 |
+
+`tests/test_undo_compact.py`: a step holds under half a deep copy (failed
+before); undo and redo give equal new objects; a later edit does not reach a
+step; take-then-push; the Ghost with a step; the limit.
+
+**A3** (a fork's work, reviewed). *The chain walk at a spur:* at a fork the
+walk takes the lowest-numbered piece and stops if that is a spur, so with
+the fork late in a ring every piece before it walked round to it: 1.22 s at
+2,000 pieces, 20.5 s at 8,000 (`_closed_chains`; `validate()` 1.27 s and
+20.7 s). `validate._DoomedWalks` works out, without walking, which walks
+must fail, and skips only those; the tables are built once failed walks
+have cost a look at every end, so they never cost more than they save.
+0.022 s and 0.098 s (`validate()` 0.049 s and 0.20 s). The rings are the
+same, in the same order: 3,000 random graphs against HEAD, 136 corpus
+checks, and a naive walk as the oracle in `test_v201_validator_scale.py`.
+*The SVG fill rule:* GuildModel fills ENGRAVING even-odd over every closed
+ring (`engrave_centerline.even_odd_regions`). The import carries each
+shape's fill and fill rule (attribute, class rule, style; inherited) and,
+for the filled closed shapes that land on ENGRAVING, weighs the file's own
+fill against even-odd (`svg_import._even_odd_loss`); past 0.1 % of the ink
+lost it says how much (two discs of 10 mm radius 12 mm apart: 16.6 %). The
+curves are not changed. `tests/test_svg_fill_rule.py`. *The OMA round trip
+with a bevel* wanders rather than grows: ten cycles at 0.5 mm moved the
+corpus lenses −0.02 to +0.25 mm in A and −0.09 to +0.09 mm in B, and
+−0.07 to +0.12 and −0.06 to +0.04 mm with no bevel; each import fits within
+0.02 mm, and the bevel shrink fits the parallel curve within 0.02 mm. A
+polygon shrink fitted once halved the worst drift but needed twice the
+nodes; not landed (the maker's call against the 0.015 kept). A known issue.
+*The 0.1 mm crossing merge:* left, the maker's call.
+
+**The canvas harness, kept.** `scripts/probe_interactive.py` is the hunt's
+canvas harness (`_attic/2026-12-05-efficiency-hunt/gd-perf/`), kept beside
+GuildModel's: a real window off screen under a scratch HOME, a copy of the
+drawing (by default the corpus front with the most nodes), real mouse
+events into the canvas and the canvas's paint timed apart; `--only
+drag,dense,commands`. Its times are higher than the report's D0 table (a
+node drag about 9 to 11 ms against 5.4 to 6.4), because it counts each
+event's paint; so it was run on 2.3.1 (`git archive HEAD`) and on this
+round back to back, on a quiet machine:
+
+| | 2.3.1 | This round |
+|---|---|---|
+| A node or handle drag, as saved | 8.9 to 10.7 ms | 9.2 to 10.7 ms |
+| An OUTLINE drag with the fills and View Formed | 19.9 to 20.4 ms | 15.9 to 16.5 ms |
+| A 400-node lens's node, fills and View Formed | 34.5 to 36.4 ms | 36.9 ms |
+| A tab switch; undo then redo | 30.0; 29.5 ms | 20.5; 18.0 ms |
+| Open the drawing again | 60.9 ms | 48.5 ms |
+| Dark Mode toggled | 559 ms | 585 ms |
+
+No step is slower beyond the noise. A drag of a lens with View Formed moves
+the map, so every curve is bent again, as it must be. A suite running beside
+the harness doubles its times: measure on a quiet machine.
+
+The whole suite, off screen on Linux: 1731 passed, none skipped (4 min 25 s).
+
+**Left, for the maker.**
+- The OMA round trip (above): recommendation, leave the tolerance and keep
+  the known issue; a lens should be imported from its drawing.
+- A closed ENGRAVING curve that an SVG draws as a line (`fill:none`) is
+  carved solid by GuildModel, and the import does not weigh it.
+  Recommendation: one more sentence in the same note, after a look at a
+  real logo.
+- The round corpus lens of two nodes comes back from its own OMA trace at
+  107 nodes (the others take 16 to 30), with the old engine as well:
+  probably split tangents made noisy by the 0.01 mm quantization.
+  Recommendation: look at it in the fitting engine, not in the import.
+- `cryptography` is not shipped, so an AES-encrypted PDF cannot be bound
+  (named as protected). Recommendation: leave it; it is a large native
+  library for a rare file, and a copy without protection works.
+- A catalog re-saved by another program loses its mark (known issue).
+- Styles 4 on the screen: the contrast stroke is the page's only, as
+  decided; the canvas's Frame Fill keeps its pens.
+- D10's cursor on Wayland, still unseen on a screen.
 
 # Security hardening
 
@@ -3613,6 +4191,11 @@ IT notes.
 > three apps never find or start each other, and never dial out. "No
 > subprocess/shell execution" above is unchanged; `docs/IT-NOTES.md` now says
 > the companions are opened by the user, never by GuildDraw.
+>
+> **2026-12-06 — `pickle`, in memory only.** The undo history keeps each step
+> as the tab pickled (2.3.2, D9), and reads back only what it pickled itself;
+> nothing pickled is written to disk or read from a file, so "no
+> deserialization of user files" holds. `docs/IT-NOTES.md` says so.
 
 ### Root cause of the AV/EDR reports (ranked)
 

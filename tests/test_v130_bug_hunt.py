@@ -343,9 +343,9 @@ def test_prefs_load_hands_out_copies(tmp_path, monkeypatch):
     monkeypatch.setattr(prefs_mod, "_DIR", tmp_path)
     monkeypatch.setattr(prefs_mod, "_FILE", tmp_path / "prefs.json")
     p = prefs_mod.load()
-    p["catalog_pdf"]["include_fill"] = True
+    p["catalog_pdf"]["frame_style"] = "outline"
     p["recent_files"].append("x")
-    assert prefs_mod.DEFAULTS["catalog_pdf"]["include_fill"] is False
+    assert prefs_mod.DEFAULTS["catalog_pdf"]["frame_style"] == "filled"
     assert prefs_mod.DEFAULTS["recent_files"] == []
     prefs_mod.save(p)
     q = prefs_mod.load()

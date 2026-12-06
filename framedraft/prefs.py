@@ -20,7 +20,7 @@ DEFAULTS: dict = {
     "dark_mode":            False,
     # The interface's typeface: "bundled" is the Noto Sans the program ships,
     # the same on every platform; "system" is the computer's own faces, as
-    # before 2.3.1 (framedraft/ui_font.py). GuildModel keeps the same key.
+    # in 2.3.0 and before (framedraft/ui_font.py). GuildModel keeps the same key.
     "ui_font":              "bundled",
     # Recently opened files (most recent first)
     "recent_files":         [],
@@ -102,12 +102,18 @@ DEFAULTS: dict = {
         "paper":         "a5",            # "a5" | "half_letter"
         "line_weight_mm": 0.6,            # uniform weight (catalog + 1:1 PDF/print)
         "caption":       True,            # print the design file name
-        "caption_font":  "Courier New",   # monospace default
+        # The shipped face (2.3.2), so the caption is the same on Windows,
+        # macOS and Linux; it was Courier New, which a Linux computer lacks.
+        "caption_font":  "Noto Sans",
         "show_scale":    False,           # print a scale note (off = true A5 scale)
-        # Print the display-only Frame Fill / Lens Fill overlays under the line
-        # work, exactly as the canvas shows them. Off = line work only, which
-        # is what a cutting-room sheet wants; on is for a showroom page.
-        "include_fill":  False,
+        # How the frame is drawn (2.3.2): "filled" (the design's own Frame
+        # Fill where it shows, fill_color where it does not), "hatched" (fine
+        # diagonal lines in the frame's shape) or "outline" (line work only,
+        # the cutting-room sheet). The Inlay and Lens Fills print as the
+        # canvas shows them unless the style is "outline". Until 2.3.2 this
+        # was include_fill, off by default: a page of bare lines.
+        "frame_style":   "filled",
+        "fill_color":    "#1a1a1a",
         # Vertical shift (mm) of the drawing content only — the caption stays
         # put. Lets a maker clear a binding/spine margin. + = down, − = up.
         "content_offset_mm": 0.0,
@@ -119,7 +125,10 @@ DEFAULTS: dict = {
     # starting point for the picker and the options.
     "batch_catalog": {
         "library":          "",
-        "out":              "",          # empty = <library>/catalog
+        "out":              "",          # empty = the catalog folder, else <library>/catalog
+        # Whether the run sets the Frame Fill in every design (2.3.2). Off:
+        # the pages are filled by the catalog's frame style all the same.
+        "set_fill":         False,
         "color":            "#000000",
         "opacity_pct":      100,
         # Off until the maker turns it on: the run writes into their designs
@@ -130,6 +139,22 @@ DEFAULTS: dict = {
         "inlay_fill":        False,      # set the Inlay Fill too
         "inlay_color":       "#3fb0a5",
         "inlay_opacity_pct": 85,
+    },
+    # File ▸ Catalog… (2.3.2): the catalog folder and what is made of it
+    # (catalog_ui.py). Every PDF in the folder is a page; cover.pdf and
+    # back.pdf are the covers. The order, the pages left out and the cover's
+    # wording live here, so the folder holds nothing but PDFs.
+    "catalog": {
+        "folder":      "",          # empty = none chosen yet
+        "title":       "",          # the generated cover's title
+        "subtitle":    "",
+        "back_line":   "",          # the generated back's one line
+        "scheme":      "dark",      # "dark" | "light": the interface's two
+        "fit_pages":   True,        # fit other sizes onto the catalog's paper
+        # Each folder's own, by catalog_book.folder_key: {"order": page file
+        # names as dragged ([] = by name), "left_out": page file names
+        # unticked, "export_path": where its catalog was last exported}.
+        "folders":     {},
     },
     # Print Front + Temples: 1:1 cutting templates on the maker's own paper
     # (File ▸ Print Front + Temples… / Export ▸ PDF Front + Temples…).
@@ -345,6 +370,8 @@ def load() -> dict:
         return copy.deepcopy(DEFAULTS)
     merged = _merged(DEFAULTS, data)
     _rename_layers(merged)
+    _retire_include_fill(merged, data)
+    _catalog_by_folder(merged)
     _show_mirror_close_after_upgrade(merged, data)
     _new_hotkeys_yield(merged, data)
     return merged
@@ -395,6 +422,55 @@ def _rename_layers(prefs: dict) -> None:
     for key in ("front_layers", "temple_layers"):
         if isinstance(cat.get(key), list):
             cat[key] = list(dict.fromkeys(LAYER_ALIASES.get(n, n) for n in cat[key]))
+
+
+def _retire_include_fill(prefs: dict, raw: dict | None = None) -> None:
+    """``catalog_pdf.include_fill`` gave way to ``frame_style`` in 2.3.2. A
+    file from before carries the old switch and no style, and takes the
+    style's default (filled), whichever way the switch stood: off was its
+    shipped value, written into every preferences file at the first OK, so it
+    cannot be read as a maker's wish for bare lines. Line only is one choice
+    away in Preferences ▸ Print & PDF. The old key is dropped.
+
+    The caption's face goes the same way. Courier New was the shipped face
+    until 2.3.2, written into every file at the first OK like the switch, so
+    in a file from before (one with no ``frame_style``) it is the old
+    default, not a choice, and takes the new one (Noto Sans). A maker who
+    chooses Courier New from 2.3.2 on keeps it: the file then has a style."""
+    cat = prefs.get("catalog_pdf")
+    if not isinstance(cat, dict):
+        return
+    cat.pop("include_fill", None)
+    old = (raw or {}).get("catalog_pdf")
+    if (isinstance(old, dict) and "frame_style" not in old
+            and old.get("caption_font") == _OLD_CAPTION_FONT):
+        cat["caption_font"] = DEFAULTS["catalog_pdf"]["caption_font"]
+
+
+#: The catalog caption's shipped face before 2.3.2.
+_OLD_CAPTION_FONT = "Courier New"
+
+#: A catalog folder's own settings, and their kinds (catalog_ui.folder_state).
+CATALOG_FOLDER_STATE = {"order": [], "left_out": [], "export_path": ""}
+
+
+def _catalog_by_folder(prefs: dict) -> None:
+    """Earlier in 2.3.2 the catalog kept one order, one list of pages left
+    out and one export path, whatever the folder; choosing another folder
+    lost the first one's. They are each folder's own now
+    (``catalog["folders"]``); a file with the single set gives it to the
+    folder it was chosen for, and the old keys are dropped."""
+    cat = prefs.get("catalog")
+    if not isinstance(cat, dict):
+        return
+    single = {k: cat.pop(k) for k in tuple(CATALOG_FOLDER_STATE) if k in cat}
+    folder = cat.get("folder")
+    if not single or not isinstance(folder, str) or not folder:
+        return
+    from .export.catalog_book import folder_key
+    folders = cat.setdefault("folders", {})
+    if isinstance(folders, dict):
+        folders.setdefault(folder_key(folder), single)
 
 
 def save(prefs: dict) -> None:

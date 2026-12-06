@@ -19,7 +19,7 @@ is public, so every claim below can be verified directly.
   still finds network libraries that came along as dependencies of Qt and
   of Python; they are listed under "What ships beside the code", and
   nothing uses them to connect.
-- **It does not check for updates; it knows its own age.** Since 2.3.1
+- **It does not check for updates; it knows its own age.** Since 2.3.2
   GuildDraw can tell the user that a newer version may be out, and it does
   so without connecting. Each release carries the date it was released. A
   copy more than 45 days old shows one line at the foot of the window
@@ -35,16 +35,20 @@ is public, so every claim below can be verified directly.
   runs unless the user launches the app, and nothing survives closing it.
 - **No shell or subprocess execution.** The app starts no process and runs
   no command — not even its companions GuildModel and GuildSend, which are
-  opened by the user, never by GuildDraw. In two places, each on a click,
+  opened by the user, never by GuildDraw. In three places, each on a click,
   it asks the operating system to open something in the user's default
-  program: the download page above, and the output folder after *Catalog
-  PDFs for a Folder* (the *Open Folder* button).
+  program: the download page above, the output folder after *Catalog PDFs
+  for a Folder* (the *Open Folder* button), and the catalog folder from
+  *File ▸ Catalog…* (its *Open Folder* button). Each of the two folders is
+  one the user chose; no file in it is opened or run.
 - **No dynamic code execution.** No `eval`/`exec`, no `pickle`/`marshal`
   deserialization of user files. Documents are plain ZIP/XML/JSON/DXF data
   parsed with size caps (checked against the ZIP directory before any member
   is decompressed, so a small archive that inflates to hundreds of megabytes
   is refused) and a DOCTYPE/ENTITY guard against XML entity-expansion
-  attacks.
+  attacks. Since 2.3.2 the undo history keeps each step as the drawing
+  pickled in memory, and reads back only what it pickled itself; nothing
+  pickled is written to or read from disk.
 - **No system-wide changes.** The installer is per-user (no admin rights,
   no HKLM). Its only registry writes are the per-user (HKCU) entries for
   the optional `.gdraw` file association, removed on uninstall.
@@ -56,6 +60,27 @@ is public, so every claim below can be verified directly.
   (its own permissive license), with their license texts, in
   `framedraft/resources/fonts/`. They are registered for this program only
   while it runs; nothing is installed into the system's fonts.
+- **pypdf** (BSD 3-Clause License), since 2.3.2: a pure-Python library with
+  no dependencies of its own, which combines the PDFs of a catalog folder
+  into one (*File ▸ Catalog… ▸ Export Catalog…*) and reads their page counts
+  and sizes. It reads PDFs the user placed in a folder the user chose, and
+  writes one PDF where the user says. It runs nothing found in a PDF: no
+  script, no attachment, no link is followed, and a file it cannot parse is
+  reported and left out. No module of it imports anything that could open a
+  connection. One thing in it could start another program: for a
+  JBIG2-compressed stream it calls a `jbig2dec` decoder if the computer has
+  one installed. GuildDraw runs pypdf with that switched off, so the "no
+  subprocess" statement above holds with it. GuildDraw never needs the
+  decoder: a page's images are copied into the catalog as they are, a
+  scanned JBIG2 page's included, and only the page's drawing instructions
+  are decoded, which JBIG2 never compresses. A stream that did need it
+  would be reported as unreadable and its file left out. Each PDF is read
+  through an open file rather than loaded whole, and pypdf's limit on the
+  size of one stream is raised to the size of the file it is in, so a page
+  with a large scanned image is bound. `tests/test_catalog_book.py` fails if
+  pypdf gains a network import, starts a process through the catalog, or
+  gains a second place that could start one. Its license text is in
+  `framedraft/resources/licenses/`.
 - Network libraries that GuildDraw does not use to connect. The packaging
   tool copies a library whenever another file in the bundle is linked
   against it, so these are present in the installed folder, and their
@@ -80,8 +105,16 @@ is public, so every claim below can be verified directly.
   photos and Frame Fill material swatches extracted from opened `.gdraw`
   files (a temp folder stands in when that cache is unwritable; Preferences
   ▸ General ▸ Clear Image Cache… empties it).
-- The documents and exports the user explicitly saves.
-- Short-lived temporary files during save/export (standard user temp).
+- The documents and exports the user explicitly saves; among them, into
+  the catalog folder the user chose, the catalog pages, `cover.pdf` and
+  `back.pdf` (each on a click, asking before one is replaced).
+- Short-lived temporary files during save/export. A saved or exported
+  file is written under a temporary name beside its place
+  (`.guilddraw-….tmp`, or the file's own name with `.tmp` added) and
+  moved there whole, so a write that fails leaves the file that was
+  there; the parts of a `.gdraw` pass through the standard user temp
+  folder while it is written or read. All are removed when the save or
+  the open ends.
 
 That is the complete list.
 

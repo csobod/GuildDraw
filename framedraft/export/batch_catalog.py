@@ -3,14 +3,18 @@ behind File ▸ Export ▸ Catalog PDFs for a Folder… and ``scripts/batch_cata
 
 For every top-level ``*.gdraw`` in a library folder (subfolders such as
 ``bespoke/`` are left alone) a run opens the file in a GuildDraw window that is
-never shown (the app's own loader), turns the Frame Fill on in the front and
-both temple workspaces at one color and opacity (style "color"), and, when
-asked, the Inlay Fill on every tab with a closed seat, saves the file
-back when that changed anything — the originals that will change are copied to
-``<library>/_backup/<timestamp>/`` first — and writes ``<design name>.pdf`` with
-PDF for Catalog's own code, using the saved PDF preferences with *Include fill*
-forced on for the run. Everything goes through the app's code, so the pages
-match what the app makes by hand. The preferences are read, never written.
+never shown (the app's own loader) and writes ``<design name>.pdf`` with PDF
+for Catalog's own code and the saved PDF preferences, the frame style among
+them (2.3.2: filled, hatched or line only; a run may name its own). When
+asked, it first turns the Frame Fill on in the front and both temple
+workspaces at one color and opacity (style "color"), and the Inlay Fill on
+every tab with a closed seat, and saves the file back when that changed
+anything — the originals that will change are copied to
+``<library>/_backup/<timestamp>/`` first. Since 2.3.2 a run need not set a
+fill to get filled pages: the Filled style prints a design whose own Frame
+Fill is off in the catalog's fill color. Everything goes through the app's
+code, so the pages match what the app makes by hand. The preferences are
+read, never written.
 
 The Qt-free parts — which files, the backup copy, the fill record, the report
 — are under test here; :func:`run_batch_catalog` drives a ``MainWindow`` the
@@ -33,7 +37,9 @@ FILL_TABS = ("front", "temple_r", "temple_l")
 
 @dataclass
 class BatchCatalogOptions:
-    color:    str = "#000000"      # #rrggbb, lower case
+    # The Frame Fill set in every design: a #rrggbb color, or None to leave
+    # every design's Frame Fill as it is (2.3.2).
+    color:    str | None = "#000000"
     opacity:  float = 1.0          # 0..1
     tabs:     tuple = FILL_TABS    # workspaces to fill
     out:      Path | None = None   # PDF folder; None = <library>/catalog
@@ -47,6 +53,9 @@ class BatchCatalogOptions:
     # #rrggbb color, or None to leave every design's Inlay Fill as it is.
     inlay_color:   str | None = None
     inlay_opacity: float = 0.85    # 0..1
+    # The pages' frame style for this run (catalog_pdf.FRAME_STYLES); None =
+    # the saved preference.
+    frame_style:   str | None = None
 
     def __post_init__(self):
         # Whole percents, as the window's opacity sliders hold them: 0.855
@@ -79,6 +88,8 @@ class BatchCatalogReport:
     out_dir:     Path | None = None                   # where the PDFs go
     dry_run:     bool = False
     stopped:     bool = False                         # canceled before the end
+    sets_fill:   bool = True                          # the run set a fill at all
+    saved:       bool = True                          # changes written into the files
 
     @property
     def ok(self) -> bool:
@@ -90,7 +101,28 @@ class BatchCatalogReport:
         def n(k, one, many):
             return f"{k} {one if k == 1 else many}"
         where = f" to {self.out_dir}" if self.out_dir is not None else ""
-        if self.dry_run:
+        # With Save off a change reaches the page and never the file: it is
+        # not an update (the summary said "1 design updated" of a run that
+        # wrote no design).
+        only_page = not self.saved and not self.dry_run
+        if not self.sets_fill:
+            # A run that set no fill: the pages, and whatever else changed.
+            first = (f"Report only, nothing written: {n(self.pdfs, 'PDF', 'PDFs')} "
+                     f"would go{where}." if self.dry_run else
+                     f"{n(self.pdfs, 'PDF', 'PDFs')} written{where}.")
+            if self.updated and only_page:
+                first += (f" {n(self.updated, 'design', 'designs')} changed for "
+                          f"{'its page' if self.updated == 1 else 'their pages'} "
+                          "only; not saved.")
+            elif self.updated:
+                first += (f" {n(self.updated, 'design', 'designs')} "
+                          f"{'would be ' if self.dry_run else ''}updated.")
+        elif only_page:
+            first = (f"{n(self.pdfs, 'PDF', 'PDFs')} written{where}. "
+                     f"{n(self.updated, 'design takes', 'designs take')} the fill "
+                     f"on {'its page' if self.updated == 1 else 'their pages'} "
+                     f"only; not saved. {self.unchanged} already had the fill.")
+        elif self.dry_run:
             first = (f"Report only, nothing written: {n(self.pdfs, 'PDF', 'PDFs')} "
                      f"would go{where}; {n(self.updated, 'design', 'designs')} "
                      f"would be updated, {self.unchanged} already "
@@ -150,7 +182,10 @@ def fill_record(ws) -> dict:
             "style":   ws.fill_style_saved}
 
 
-def wanted_fill(opts: BatchCatalogOptions) -> dict:
+def wanted_fill(opts: BatchCatalogOptions) -> dict | None:
+    """The Frame Fill the run sets, or None when it sets none."""
+    if not opts.color:
+        return None
     return {"visible": True, "color": opts.color.lower(),
             "opacity": round(float(opts.opacity), 4), "style": "color"}
 
@@ -163,12 +198,23 @@ def inlay_record(ws) -> dict:
             "style":   ws.inlay_fill_style_saved}
 
 
+def _cover_kind(name: str) -> str:
+    """"cover" or "back" when a PDF of this name would be a catalog's cover
+    or back (catalog_book's names, in any case), else ''."""
+    from .catalog_book import BACK_NAME, COVER_NAME
+    lower = name.lower()
+    return ("cover" if lower == COVER_NAME else
+            "back" if lower == BACK_NAME else "")
+
+
 # ── The run ────────────────────────────────────────────────────────────────
 
-def prepare_window(win) -> dict:
+def prepare_window(win, frame_style: str | None = None) -> dict:
     """Fit a MainWindow to drive a batch: it never writes preferences, not
-    even as it closes, never autosaves, never offers crash recovery, and
-    exports the fill. Returns the catalog settings for the run."""
+    even as it closes, never autosaves, never offers crash recovery. Returns
+    the catalog settings for the run: the saved ones, with *frame_style* in
+    place of the saved style when the run names one."""
+    from .catalog_pdf import FRAME_STYLES
     win._save_prefs = lambda *_a, **_k: None
     win._save_prefs_on_close = lambda *_a, **_k: None
     win._recovery_offered = True
@@ -176,7 +222,8 @@ def prepare_window(win) -> dict:
     if timer is not None:
         timer.stop()
     cat_cfg = dict(win._prefs.get("catalog_pdf", {}))
-    cat_cfg["include_fill"] = True
+    if frame_style in FRAME_STYLES:
+        cat_cfg["frame_style"] = frame_style
     win._prefs["catalog_pdf"] = cat_cfg     # _gather_catalog_fills reads it there
     return cat_cfg
 
@@ -188,13 +235,16 @@ def run_batch_catalog(win, library, opts: BatchCatalogOptions,
     ``should_stop()`` is asked before each one. One bad file never stops the
     run: it is reported and left unchanged."""
     from PySide6.QtGui import QColor
-    from .catalog_pdf import export_catalog_pdf
+    from .catalog_pdf import export_catalog_pdf, frame_style
 
     library = Path(library)
     files = library_files(library, opts.only)
     out = Path(opts.out) if opts.out else library / "catalog"
-    cat_cfg = prepare_window(win)
-    report = BatchCatalogReport(dry_run=opts.dry_run)
+    cat_cfg = prepare_window(win, opts.frame_style)
+    shaped = frame_style(cat_cfg) != "outline"      # the pages fill or hatch
+    report = BatchCatalogReport(dry_run=opts.dry_run,
+                                sets_fill=bool(opts.color or opts.inlay_color),
+                                saved=bool(opts.save))
     report.out_dir = out if opts.pdf else None
     if not files:
         return report
@@ -247,11 +297,17 @@ def run_batch_catalog(win, library, opts: BatchCatalogOptions,
             # Exactly what the Frame Fill panel does. A tab with no OUTLINE
             # (a front-only design's temples) has nothing to fill and is left
             # as it is; one whose outline does not close is a problem.
-            failed, empty, filled = [], [], []
+            failed, empty, filled, open_ = [], [], [], []
             for t in opts.tabs:
                 ws = tab_ws[t]
                 if not any(c.layer == Layer.OUTLINE for c in ws.doc_curves):
                     empty.append(t)
+                    continue
+                if want is None:
+                    # No fill to set: the page's own style fills or hatches
+                    # the shape, and an outline that does not close has none.
+                    if shaped and ws.scene.frame_shape_path() is None:
+                        open_.append(t)
                     continue
                 filled.append(t)
                 ws.fill_style = "color"
@@ -317,14 +373,26 @@ def run_batch_catalog(win, library, opts: BatchCatalogOptions,
                 verdict.notes += [f"image not carried ({n})" for n in not_carried]
             if changed:
                 report.updated += 1
-                verdict.notes.append("fill set" if opts.save
-                                     else "fill applied (not saved)")
+                if report.sets_fill:
+                    verdict.notes.append("fill set" if opts.save
+                                         else "fill applied (not saved)")
             else:
                 report.unchanged += 1
-                verdict.notes.append("fill already set")
+                if report.sets_fill:
+                    verdict.notes.append("fill already set")
 
             if opts.pdf:
                 pdf = out / f"{win._design_name()}.pdf"
+                kind = _cover_kind(pdf.name)
+                if kind:
+                    # Written into a catalog folder, the page would replace
+                    # the maker's cover, or sit beside it under another case,
+                    # and be bound as the cover (Add Current Design refuses
+                    # the same name).
+                    raise RuntimeError(
+                        f"a page named {pdf.name} would be taken for a "
+                        f"catalog's {kind}; its PDF was not written (save the "
+                        "design under another name)")
                 if not opts.dry_run:
                     components = win._gather_catalog_components()
                     if not any(components.values()):
@@ -345,6 +413,9 @@ def run_batch_catalog(win, library, opts: BatchCatalogOptions,
                 verdict.notes.append(f"(lens fill on: {', '.join(lens_on)})")
             if empty:
                 verdict.notes.append(f"(no outline in {', '.join(empty)})")
+            if open_:
+                verdict.notes.append(
+                    f"(outline open in {', '.join(open_)}: line work only)")
         except Exception as e:                  # one bad file never stops the run
             verdict.ok = False
             verdict.notes = [str(e)]

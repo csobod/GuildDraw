@@ -16,7 +16,7 @@ the same tests.
 """
 import pytest
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QColor, QIcon, QPalette, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox,
                                QComboBox, QDoubleSpinBox, QFormLayout,
@@ -137,6 +137,58 @@ def test_the_palette_is_the_themes(restored):
         highlight, on_highlight = look.SELECTION[dark]
         assert palette.color(role.Highlight).name() == highlight
         assert palette.color(role.HighlightedText).name() == on_highlight
+
+
+class _Restyles(QObject):
+    """Counts the events by which Qt tells a widget its look was set again."""
+
+    KINDS = (QEvent.Type.StyleChange, QEvent.Type.PaletteChange,
+             QEvent.Type.ApplicationPaletteChange)
+
+    def __init__(self):
+        super().__init__()
+        self.seen = []
+
+    def eventFilter(self, _obj, ev):  # noqa: N802
+        if ev.type() in self.KINDS:
+            self.seen.append(ev.type())
+        return False
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_the_same_look_applied_again_restyles_nothing(restored, dark):
+    """Preferences ▸ OK applies the look whatever was changed. Setting the
+    palette and the sheet the application already has made Qt polish every
+    widget once more, 0.6 s on a full window at every OK: each is set only
+    when it differs. The picture is the same either way, and a look that
+    does differ is still applied."""
+    app = restored
+    _apply(app, dark)
+    widgets = _everything()
+    before = [w.grab().toImage() for w in widgets]
+    watch = _Restyles()
+    widgets[0].installEventFilter(watch)
+    try:
+        _apply(app, dark)                            # nothing has changed
+        QApplication.processEvents()
+        assert watch.seen == []
+        assert [w.grab().toImage() for w in widgets] == before
+        _apply(app, not dark)                        # the other mode: applied
+        QApplication.processEvents()
+        assert QEvent.Type.StyleChange in watch.seen
+        assert app.palette().color(QPalette.ColorRole.Window).name() == \
+            theme.look_colors()["window"]
+        assert [w.grab().toImage() for w in widgets] != before
+        # the platform's palette put back under the same sheet: set again
+        watch.seen.clear()
+        app.setPalette(_garish())
+        _apply(app, not dark)
+        QApplication.processEvents()
+        assert app.palette().color(QPalette.ColorRole.Window).name() == \
+            theme.look_colors()["window"]
+    finally:
+        for w in widgets:
+            w.deleteLater()
 
 
 def test_the_selection_is_the_wheel_cues_color():

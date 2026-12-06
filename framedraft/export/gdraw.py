@@ -530,7 +530,8 @@ def _prune_cache(doc_path: str) -> None:
 
 
 def save_gdraw(workspace_data: dict, path: str, active_tab: str = "front",
-               carry_from: str | None = None) -> list[str]:
+               carry_from: str | None = None,
+               temple_blanks_linked: bool | None = None) -> list[str]:
     """Write a .gdraw ZIP. Returns notes on the images it could not carry
     ("tab: …"), empty when every one went in.
 
@@ -540,7 +541,9 @@ def save_gdraw(workspace_data: dict, path: str, active_tab: str = "front",
     Face photos are embedded as archive members (see module docstring); the
     caller's FaceImage objects are never mutated. *carry_from* is the file
     this save replaces, if it is a .gdraw: an image that cannot be read now is
-    copied from it.
+    copied from it. *temple_blanks_linked* is the temples' blank link (2.3.2),
+    written to the manifest; None writes nothing, and a reader then decides
+    by whether the two blanks match.
     """
     old = None
     if carry_from and os.path.isfile(carry_from):
@@ -549,14 +552,16 @@ def save_gdraw(workspace_data: dict, path: str, active_tab: str = "front",
         except (OSError, zipfile.BadZipFile):
             old = None
     try:
-        return _save_gdraw(workspace_data, path, active_tab, old)
+        return _save_gdraw(workspace_data, path, active_tab, old,
+                           temple_blanks_linked)
     finally:
         if old is not None:
             old.close()
 
 
 def _save_gdraw(workspace_data: dict, path: str, active_tab: str,
-                old: zipfile.ZipFile | None) -> list[str]:
+                old: zipfile.ZipFile | None,
+                temple_blanks_linked: bool | None = None) -> list[str]:
     from framedraft import __version__
     manifest = {
         "version": _MANIFEST_VERSION,
@@ -564,6 +569,8 @@ def _save_gdraw(workspace_data: dict, path: str, active_tab: str,
         "tabs": _TAB_NAMES,
         "active_tab": active_tab,
     }
+    if temple_blanks_linked is not None:
+        manifest["temple_blanks_linked"] = bool(temple_blanks_linked)
     notes: list[str] = []
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
         _member(zf, "manifest.json", json.dumps(manifest, indent=2).encode("utf-8"))
@@ -632,7 +639,10 @@ def load_gdraw(path: str) -> dict:
     is left empty.  Callers MUST surface these — silently treating a corrupt
     tab as empty lets the next save destroy it.
     """
-    result: dict = {"active_tab": "front", "errors": [], "left_out": []}
+    result: dict = {"active_tab": "front", "errors": [], "left_out": [],
+                    # the temples' blank link (2.3.2); None in a file from
+                    # before it, or one that does not say
+                    "temple_blanks_linked": None}
     for tab in _TAB_NAMES:
         result[tab] = _empty_ws_data()
 
@@ -659,6 +669,9 @@ def load_gdraw(path: str) -> dict:
             if active == "temple":
                 active = "temple_r"
             result["active_tab"] = WORKSPACE_ALIASES.get(active, active)
+            linked = manifest.get("temple_blanks_linked")
+            if isinstance(linked, bool):
+                result["temple_blanks_linked"] = linked
 
         # Backward compat: old .gdraw files use temple.svg (single tab), and
         # every file before 2.0 hinge.svg for the component tab

@@ -14,7 +14,7 @@ ignored) this:
      back if that changed anything,
   3. writes ``<design name>.pdf`` with PDF for Catalog's own code, using your
      saved PDF preferences (paper, line weight, caption font, layers) with
-     "Include fill" forced on for this run only.
+     the frame style Filled for this run only (--style names another).
 
 Everything goes through GuildDraw's code (open, fill, save, catalog export),
 so the results match what the app produces by hand. Your
@@ -44,6 +44,7 @@ Run with GuildDraw's own virtualenv, from anywhere:
                      (it prints a flipped second outline over the temple)
     --inlay-color "#3fb0a5"   set the Inlay Fill too, at this color
     --inlay-opacity 85        and this opacity, 0-100 percent (default 85)
+    --style filled   the pages' frame style: filled, hatched or outline
 """
 from __future__ import annotations
 
@@ -88,6 +89,10 @@ def parse_args(argv=None):
                         "every tab with a closed INLAY seat")
     p.add_argument("--inlay-opacity", type=float, default=85.0,
                    help="the Inlay Fill's opacity, 0-100 percent (default 85)")
+    p.add_argument("--style", default="filled",
+                   choices=("filled", "hatched", "outline"),
+                   help="the pages' frame style (default filled, so the fill "
+                        "this run sets is what the pages show)")
     p.add_argument("--guilddraw", type=Path, default=GUILDDRAW_ROOT,
                    help="GuildDraw source folder (default: this script's repo)")
     a = p.parse_args(argv)
@@ -168,7 +173,8 @@ def main(argv=None) -> int:
         out=args.out, dry_run=args.dry_run, save=not args.no_save,
         pdf=not args.no_pdf, temple_ghost_off=args.temple_ghost_off,
         backup=not args.no_backup, only=tuple(args.only),
-        inlay_color=args.inlay_color, inlay_opacity=args.inlay_opacity)
+        inlay_color=args.inlay_color, inlay_opacity=args.inlay_opacity,
+        frame_style=args.style)
 
     win = MainWindow()                                # never shown
     cat_cfg = win._prefs.get("catalog_pdf", {})

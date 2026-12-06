@@ -1,5 +1,6 @@
 import math
 import os
+from contextlib import contextmanager
 
 from PySide6.QtWidgets import (QGraphicsScene, QGraphicsPixmapItem, QGraphicsPathItem,
                                QStyleOptionGraphicsItem)
@@ -450,6 +451,10 @@ class FrameScene(QGraphicsScene):
         # The fills switched on whose region no longer closes: hidden, still
         # on, back as soon as it closes ("frame", "lens", "inlay").
         self._fills_paused: set[str] = set()
+        # A hold on the fills (fills_held): how deep it is, and the fills a
+        # rebuild was asked of meanwhile, each owed one at the hold's end.
+        self._fills_hold: int = 0
+        self._fills_owed: set[str] = set()
         # Store the cross extents so set_dark_mode can redraw them correctly
         self._cross_hw: float = 150.0
         self._cross_hh: float = 100.0
@@ -811,6 +816,7 @@ class FrameScene(QGraphicsScene):
             # the whole profile for nothing.
             return "ok"
         path, status = self._compute_fill()
+        self._fills_owed.discard("frame")   # resolved here, from the scene as it is
         if status == "empty" and not self.is_layer_visible(Layer.OUTLINE):
             # The outline is only hidden: the fill is on, and comes back with
             # the layer (as rebuild_fill has it). Refusing here switched it
@@ -929,7 +935,7 @@ class FrameScene(QGraphicsScene):
         anything: ``"ok"`` / ``"leak"`` / ``"empty"`` (see set_fill_visible)."""
         return self._compute_fill()[1]
 
-    def fill_paint_spec(self) -> dict | None:
+    def fill_paint_spec(self, path: "QPainterPath | None" = None) -> dict | None:
         """What the frame fill would paint, for a painter that isn't this
         scene — the catalog PDF re-renders the overlay onto paper.
 
@@ -937,10 +943,16 @@ class FrameScene(QGraphicsScene):
         float}``, or None while the fill is hidden or the perimeter can't
         close. The brush carries the material swatch and its scene-mm
         transform, so a caller drawing under the same coordinate system gets
-        the swatch landing exactly where the canvas puts it."""
+        the swatch landing exactly where the canvas puts it. *path*, when
+        given, is the shape to paint (``frame_shape_path``): the fill's brush
+        on it while the fill is switched on, whether the canvas shows the
+        OUTLINE layer or not."""
         if not self._fill_visible:
             return None
-        path, status = self._compute_fill()
+        if path is not None:
+            status = "ok"
+        else:
+            path, status = self._compute_fill()
         if status != "ok" or path is None or path.isEmpty():
             return None
         return {"path":    path,
@@ -949,6 +961,18 @@ class FrameScene(QGraphicsScene):
                 # its own, so the fading is the painter's job for a swatch and
                 # the brush's for a color.
                 "opacity": self._fill_opacity if self.has_fill_image() else 1.0}
+
+    def frame_shape_path(self) -> "QPainterPath | None":
+        """The frame's shape (the profile with its lens apertures open), in
+        scene mm, whether or not the Frame Fill is on show, and whether or
+        not the canvas shows the OUTLINE layer: what a catalog page fills or
+        hatches (2.3.2). The page prints the layers it is set to print, not
+        the ones the canvas shows; a hidden OUTLINE printed its line work and
+        no fill. None while the OUTLINE is empty or does not close."""
+        path, status = self._compute_fill(outline_hidden_too=True)
+        if status != "ok" or path is None or path.isEmpty():
+            return None
+        return path
 
     def lens_fill_paint_spec(self) -> list:
         """``[(QPainterPath, QBrush), ...]`` — one tinted aperture each, in
@@ -962,9 +986,63 @@ class FrameScene(QGraphicsScene):
         return [(p, QBrush(self._lens_gradient(p.boundingRect())))
                 for p in paths if not p.isEmpty()]
 
+    @contextmanager
+    def fills_held(self):
+        """Hold the display-only fills still while a design is loaded into
+        the scene, and build each once when the hold ends.
+
+        A load clears the scene, sets every layer's state and the Ghost, adds
+        the curves, then sets each fill's color, opacity and material. Each
+        step asks for a rebuild, and a fill left on by the design before
+        answered every one: 25 computations of the Frame Fill for one open,
+        all but the last against a scene half loaded (and the first of them
+        paused the fill as "no OUTLINE" before a curve was in). Held, a
+        rebuild asked for is only noted; at the end each fill noted is
+        rebuilt once, from the scene as loaded. What is on, paused and shown
+        afterwards is what the steps alone left (tests/test_fill_hold.py).
+
+        A fill switched on during the hold (``set_fill_visible`` and its two
+        kin) is still resolved on the spot, because its caller needs the
+        answer; it then owes nothing. Holds nest; the outermost one ends it."""
+        if not self._fills_hold:
+            # what was already waiting on the timer is owed here instead
+            self._owe_fills(self._fill_dirty)
+            self._fill_dirty = set()
+            self._fill_timer.stop()
+        self._fills_hold += 1
+        try:
+            yield
+        finally:
+            self._fills_hold -= 1
+            if not self._fills_hold:
+                owed, self._fills_owed = self._fills_owed, set()
+                if "frame" in owed:
+                    self.rebuild_fill()
+                if "lens" in owed:
+                    self.rebuild_lens_fill()
+                if "inlay" in owed:
+                    self.rebuild_inlay_fill()
+
+    def _owe_fills(self, layers) -> None:
+        """Note the fills that *layers*' curves feed as owed a rebuild (None:
+        every fill). The frame fill reads OUTLINE and LENS; the lens fill
+        LENS; the inlay fill INLAY."""
+        if layers is None:
+            self._fills_owed |= {"frame", "lens", "inlay"}
+            return
+        if layers & {Layer.OUTLINE, Layer.LENS}:
+            self._fills_owed.add("frame")
+        if Layer.LENS in layers:
+            self._fills_owed.add("lens")
+        if Layer.INLAY in layers:
+            self._fills_owed.add("inlay")
+
     def _schedule_fill_rebuild(self, *layers):
         """Deferred overlay rebuild for the hot paths (curve add/remove/refresh).
         *layers* are the layers whose curves changed; none means every fill."""
+        if self._fills_hold:
+            self._owe_fills(set(layers) if layers else None)
+            return
         if (self._fill_visible or self._lens_fill_visible
                 or self._inlay_fill_visible):
             if not layers:
@@ -984,6 +1062,9 @@ class FrameScene(QGraphicsScene):
         """Timer target: repaint the fills the changed layers feed. The frame
         fill reads OUTLINE and LENS; the lens fill LENS; the inlay fill INLAY."""
         dirty, self._fill_dirty = self._fill_dirty, set()
+        if self._fills_hold:                # a tick that lands inside a hold
+            self._owe_fills(dirty)
+            return
         if dirty is None or dirty & {Layer.OUTLINE, Layer.LENS}:
             self.rebuild_fill()
         if dirty is None or Layer.LENS in dirty:
@@ -1020,9 +1101,11 @@ class FrameScene(QGraphicsScene):
                                                     horizontal=horiz)]
         return lines
 
-    def _compute_fill(self):
+    def _compute_fill(self, outline_hidden_too: bool = False):
         """Resolve the fill region. Returns ``(QPainterPath | None, status)``
-        where status is ``"ok"`` / ``"leak"`` / ``"empty"``.
+        where status is ``"ok"`` / ``"leak"`` / ``"empty"``. A hidden OUTLINE
+        layer is empty to the canvas's fill; *outline_hidden_too* reads it
+        all the same (the catalog page's shape).
 
         The OUTLINE layer (real curves + live mirror ghosts) is stitched into
         faces: the face with the largest outer ring is the frame profile, and
@@ -1037,7 +1120,8 @@ class FrameScene(QGraphicsScene):
         from shapely.geometry import Polygon
         from shapely.ops import unary_union
 
-        outline_lines = self._fill_layer_lines(Layer.OUTLINE)
+        outline_lines = self._fill_layer_lines(Layer.OUTLINE,
+                                               visible_only=not outline_hidden_too)
         if not outline_lines:
             return None, "empty"
         faces, leak = _polygonize_lines(outline_lines)
@@ -1111,7 +1195,10 @@ class FrameScene(QGraphicsScene):
         region, the fill can't be shown honestly: it pauses, hidden but still
         on, and the app is told once (fill_auto_disabled) rather than shown
         something broken. No-op while hidden so the stitch never runs during
-        normal editing."""
+        normal editing. Inside a hold (fills_held) it is owed, not done."""
+        if self._fills_hold:
+            self._fills_owed.add("frame")
+            return
         if not self._fill_visible:
             if self._fill_item is not None:
                 self._fill_item.setVisible(False)
@@ -1155,6 +1242,7 @@ class FrameScene(QGraphicsScene):
         if self._lens_fill_visible and self._lens_fill_items:
             return "ok"                          # already up (see set_fill_visible)
         paths, status = self._compute_lens_fill()
+        self._fills_owed.discard("lens")         # resolved here (set_fill_visible)
         if status == "empty" and not self.is_layer_visible(Layer.LENS):
             self._lens_fill_visible = True       # hidden with its layer (above)
             self._clear_lens_fill_items()
@@ -1262,7 +1350,10 @@ class FrameScene(QGraphicsScene):
         has opened every aperture there is nothing honest to paint: the fill
         pauses until one closes, and the app is told once
         (lens_fill_auto_disabled). No-op while hidden so the stitch never runs
-        during normal editing."""
+        during normal editing. Inside a hold (fills_held) it is owed."""
+        if self._fills_hold:
+            self._fills_owed.add("lens")
+            return
         if not self._lens_fill_visible:
             self._clear_lens_fill_items()
             return
@@ -1297,6 +1388,7 @@ class FrameScene(QGraphicsScene):
         if self._inlay_fill_visible and self._inlay_fill_items:
             return "ok"                          # already up (see set_fill_visible)
         bodies, status = self._compute_inlay_fill()
+        self._fills_owed.discard("inlay")        # resolved here (set_fill_visible)
         if status == "empty" and not self.is_layer_visible(Layer.INLAY):
             self._inlay_fill_visible = True      # hidden with its layer
             self._clear_inlay_fill_items()
@@ -1475,7 +1567,11 @@ class FrameScene(QGraphicsScene):
         """Recompute and repaint the inlay fill while it's visible. If an edit
         has opened every body there is nothing honest to paint: the fill
         pauses until one closes, and the app is told once
-        (inlay_fill_auto_disabled). No-op while hidden."""
+        (inlay_fill_auto_disabled). No-op while hidden. Inside a hold
+        (fills_held) it is owed."""
+        if self._fills_hold:
+            self._fills_owed.add("inlay")
+            return
         if not self._inlay_fill_visible:
             self._clear_inlay_fill_items()
             return
@@ -1548,8 +1644,9 @@ class FrameScene(QGraphicsScene):
     def _fade_item(self, item) -> None:
         """The fade as a factor over the item's own opacity (a swatch fill
         carries its slider's value; the 2.3 forming review found View Formed
-        wiping it)."""
-        from .items import FLAT_FADE
+        wiping it). Runs for every flat item at each View Formed refresh,
+        so it reads FLAT_FADE through the module: an import here cost
+        2.5 ms a drag tick on 380 curves (the 2.3.2 efficiency hunt)."""
         if hasattr(item, "set_faded"):
             # A curve or a text fades its pen, so the selection halo stays
             # full (the 2.3 canvas review).
@@ -1557,7 +1654,7 @@ class FrameScene(QGraphicsScene):
             return
         base = item.data(_BASE_OPACITY_KEY)
         base = float(base) if base is not None else 1.0
-        item.setOpacity(base * (FLAT_FADE if self._formed_fade else 1.0))
+        item.setOpacity(base * (_items.FLAT_FADE if self._formed_fade else 1.0))
 
     def _set_base_opacity(self, item, opacity: float) -> None:
         """An item's own opacity, kept under the fade."""

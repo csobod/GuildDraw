@@ -88,6 +88,45 @@ def format_tooltip(text: str, metrics: QFontMetrics | None = None,
     return "\n".join(lines)
 
 
+class WrappedTips:
+    """Tooltips wrapped once and remembered, for a panel that sets the same
+    few on its rows every time it rebuilds itself. An item view's own tips
+    skip the app's filter, so such a panel wraps them as it sets them; the
+    Layers panel did at every committed change, undo, tab switch and open,
+    and measuring the same sentences word by word was most of the rebuild.
+
+    Remembered by the text, the line length and the font: the wrap depends
+    on nothing else. The font is told by the metrics' own equality, which
+    holds for metrics of the same font and no other, so a remembered tip is
+    always the one `format_tooltip` would give; metrics of another font
+    (another typeface, size or screen) start the memory again. Keep one on
+    the window that owns the panel, not at module level: it holds a font."""
+
+    #: Texts kept for one font. A panel's tips are a handful; this only
+    #: bounds a caller that feeds it texts that never repeat.
+    LIMIT = 256
+
+    def __init__(self) -> None:
+        self._metrics: QFontMetrics | None = None
+        self._wrapped: dict[tuple[str, int], str] = {}
+
+    def format(self, text: str, metrics: QFontMetrics | None = None,
+               chars: int = LINE_CHARS) -> str:
+        """`format_tooltip(text, metrics, chars)`, remembered."""
+        if metrics is None or not text:
+            return format_tooltip(text, metrics, chars)
+        if self._metrics is None or self._metrics != metrics:
+            self._metrics = QFontMetrics(metrics)    # a copy: the caller's may go
+            self._wrapped = {}
+        key = (text, chars)
+        out = self._wrapped.get(key)
+        if out is None:
+            if len(self._wrapped) >= self.LIMIT:
+                self._wrapped.clear()
+            out = self._wrapped[key] = format_tooltip(text, metrics, chars)
+        return out
+
+
 _BULLET = ("•", "-", "*", "–", "—")
 
 

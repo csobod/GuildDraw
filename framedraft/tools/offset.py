@@ -37,6 +37,7 @@ _PREVIEW_WIDTH = 2.0
 # a second to offset, and "-12.5" was four offsets, the window frozen for each.
 _PREVIEW_DELAY_MS = 150
 _DENSE_NODES = 200            # the library's curves have 64 nodes at most
+_BUSY_NODES = 300             # past this an offset is waited for: a wait cursor
 _FOLDS = "folds over itself"
 _PROMPT = "Offset: type distance (mm) and press Enter  |  − for inward  |  Esc to cancel"
 
@@ -244,9 +245,16 @@ class OffsetTool(QObject):
             result = (None, f"Offset: {-d:g} mm inward is more than the "
                             f"{src.radius:g} mm radius — nothing would be left", True)
         else:
-            from ..geometry import OffsetOutOfRange, offset_curve
+            from .. import geometry
+            from ..busy import busy_cursor
+            from ..geometry import OffsetOutOfRange
             try:
-                result = (offset_curve(src, d), None, False)
+                # The fit costs about 0.3 ms a node (2.3.2's numpy fit; 1 to
+                # 2 ms before), with the window still: a dense curve gets a
+                # wait cursor, a plain one is done before a cursor could be
+                # seen.
+                with busy_cursor(when=len(src.nodes) > _BUSY_NODES):
+                    result = (geometry.offset_curve(src, d), None, False)
             except OffsetOutOfRange as exc:
                 # A dense import (a trace, a scan) folds at every wiggle of
                 # its noise; Rebuild with a tolerance takes the noise out.

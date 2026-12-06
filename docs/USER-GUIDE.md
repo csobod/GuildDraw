@@ -1,4 +1,4 @@
-# GuildDraw User Guide (v2.3.1)
+# GuildDraw User Guide (v2.3.2)
 
 GuildDraw drafts eyewear in true millimeters. Everything you draw is at 1:1
 scale; the DXF you export is what the CNC cuts.
@@ -94,7 +94,7 @@ selected.
 | Trim | `T` | Click the segment to remove between intersections |
 | Split | `X` | Split a curve at a clicked point |
 | Offset | `O` | Type a distance, amber preview, Enter confirms. On a closed shape, positive is always outward and negative is always inward, whichever way the curve was drawn. Sharp corners stay sharp: an inside corner's two sides are trimmed where they meet, an outside corner is beveled. A distance too large for the curve reads *out of range* and Enter adds nothing: nothing of the shape would be left, or the offset folds over itself too often to untangle |
-| Rebuild | `R` | Refit the selected spline/polyline: type a target node count (or press `Tab` and type a tolerance in mm); the HUD shows the achieved deviation live, Enter replaces the original (undoable). The fit waits for a pause in the typing, and the count stops at four times the curve's own nodes (at least 64). The way to turn a dense imported DXF outline into a clean, editable spline |
+| Rebuild | `R` | Refit the selected spline/polyline: type a target node count (or press `Tab` and type a tolerance in mm); the HUD shows the achieved deviation live, Enter replaces the original (undoable). The fit waits for a pause in the typing, and the count stops at four times the curve's own nodes (at least 64). The way to turn a dense imported DXF outline into a clean, editable spline; the DXF import offers the same fit for a polyline of 200 vertices or more |
 | Point Move | `G` | Grab a point (snapped), click destination or type exact X/Y (y up, as the status bar reads) |
 | Move gizmo | `M` | Drag selection with exact-distance HUD |
 | View Obverse | `V` | Turn the view to the drawing's other face (section 1); front and temples |
@@ -401,7 +401,18 @@ your own.
   the wire runs: draw the temple across it. The front's blank is set once in
   *Preferences ▸ General* (Stock blank); the temple blank sits beside it
   (Temple blank, 170 × 30 mm by default, GuildModel's own), shared by both
-  temple tabs. Each tab's guide sizes are saved in the `.gdraw` and come back
+  temple tabs. The two temples' blanks are **linked**: on a temple tab the
+  Stock Blank section carries a chain switch, *Both temples: Linked*, and a
+  width or height set on Temple R is Temple L's too, and the reverse. Click
+  the switch to unlink them and size each blank on its own; click it again
+  and the other temple takes the size of the tab you are on, which the
+  status bar reports. Clicked on an empty temple's tab, the link goes the
+  other way: the empty temple takes the drawn one's size. A new design
+  starts linked, and the link is saved with the design. A design whose two
+  temple blanks differ, from before the link or set apart since, opens
+  unlinked, so nothing is changed until you say so; a temple opened from an
+  SVG beside an empty one starts linked only if the two blanks agree. Each
+  tab's guide sizes are saved in the `.gdraw` and come back
   when you open it, so a design keeps the blank it was drawn against; the
   preferences (*Guide Sizes for New Designs*) set the sizes a new design
   starts with. Changing them while a drawn design is open asks whether the
@@ -424,9 +435,9 @@ your own.
   - Crop the supplier's logo and part number off the swatch first — they sit in
     a corner of the sheet, and on a big frame they will end up on the design.
   - Display-only, like the tint: no fill ever reaches exported DXF/SVG
-    geometry, but it does appear in a PNG render, and on the catalog PDF if
-    you tick *Print frame, inlay and lens fills* in *Preferences ▸ Print &
-    PDF*. Saved `.gdraw` files **embed** the swatch, so a shared project
+    geometry, but it does appear in a PNG render, and on the catalog PDF
+    under the *Filled* frame style (*Preferences ▸ Print & PDF*, the
+    default). Saved `.gdraw` files **embed** the swatch, so a shared project
     shows the material on the recipient's machine. A plain `.svg` names the
     swatch only: on a computer without it the fill shows its color, and the
     design keeps its Image style when saved there. Hover the swatch button
@@ -455,7 +466,8 @@ your own.
     it.
   - Each tab keeps its own Inlay Fill. It is display-only, like the other
     fills: it never reaches the DXF, but it appears in a PNG render and on
-    the catalog PDF, and the `.gdraw` embeds the image.
+    the catalog PDF (unless the page is *Line only*), and the `.gdraw` embeds
+    the image.
 - **Lens Fill** (Guides panel, Frame Front): tints each closed LENS aperture
   with a vertical **Top → Bottom** gradient, the way a dyed lens runs. Every
   lens gets its own run of the gradient, so a pair reads as two matching
@@ -479,9 +491,9 @@ your own.
     slider back always recovers exactly what you chose. The color bars preview
     the tint at the current intensity; the picker still edits the base color.
   - Display-only: the tint never reaches exported DXF/SVG geometry. It does
-    reach a PNG render, and the catalog PDF when you ask for it (see
-    *Preferences ▸ Print & PDF*). Colors, link state, and opacity are saved with the
-    design.
+    reach a PNG render, and the catalog PDF unless its frame style is *Line
+    only* (see *Preferences ▸ Print & PDF*). Colors, link state, and opacity
+    are saved with the design.
   - Needs a lens that closes. If nothing encloses a region GuildDraw says so
     rather than tinting something half-formed — close the LENS (select it and
     press **J**), or in Ghost mode snap the open half's ends to the mirror line.
@@ -532,7 +544,14 @@ your own.
   the Layers panel. Use it to migrate an existing frame library. A closed
   polyline that repeats its first vertex, as most converters write one, is
   folded so the curve has no zero-length seam. Each polyline comes in as one
-  curve, its bulges as true arcs. A spline comes in exactly when it can (a
+  curve, its bulges as true arcs. A straight polyline of 200 vertices or more
+  is usually a curve that another program sampled point by point; the import
+  asks once for the file whether to fit such polylines as splines (*Fit as
+  Splines*) or to keep every vertex. A fitted curve has the fewest nodes that
+  keep every vertex within 0.01 mm of it and every point of it within 0.01 mm
+  of the polyline, a few dozen for a lens. A polyline that no fit holds
+  within 0.01 mm with fewer nodes is kept as drawn, and the status bar says
+  so. A spline comes in exactly when it can (a
   clamped spline of degree 1 to 3); one that cannot (a closed spline as Rhino
   and AutoCAD write it, a rational or higher-degree one) is fitted within
   0.01 mm, with as many nodes as that takes, and a NURBS circle comes in as a
@@ -565,7 +584,11 @@ your own.
   To engrave a logo, draw or import it on a temple's ENGRAVING layer; GuildModel
   1.8.1 cuts a drawn closed shape as a filled engraving (a closed curve drawn
   inside it is left standing, so an O is two circles), traces a drawn open
-  curve as a stroke, and engraves text as stroke centerlines.
+  curve as a stroke, and engraves text as stroke centerlines. GuildModel
+  fills even-odd, so it cuts nothing where two filled shapes overlap or one
+  lies inside another drawn the same way round; an SVG paints both as ink.
+  The import says how much of the logo's ink that is; unite such shapes in
+  your editor first (*Path ▸ Union* in Inkscape) to keep it.
 - **File → Import → OMA Lens Trace…** reads a frame-tracer / lab DCS file
   (TRCFMT format 1). Traces land in Frame Front as editable LENS splines
   within 0.02 mm of the traced points, in as few nodes as that allows (about
@@ -580,6 +603,10 @@ your own.
   between the lenses; such a file is recognized and read the way it was
   written, and the status bar says so. Into a front that has lenses
   already, it asks whether the traced lenses replace them or go beside them.
+  Each import fits the trace afresh, so a lens exported and imported many
+  times wanders by a few hundredths of a millimeter each time (see the
+  release notes' *Known issues*); keep a lens's drawing, and import a
+  lens from its own export only when you have nothing else.
 - **File → Export → OMA Lens Trace…** (from any tab; it goes to the Frame
   Front) emits both lens contours plus HBOX/VBOX/DBL/FED computed from the
   geometry, and one `DRILLE` record for each DRILL hole (the Ghost's twin of
@@ -668,33 +695,118 @@ For rimless / drill-mount lenses (flat, no bevel), use the **DRILL** layer:
   the print dialog can still override the paper.
 - **File → Export → PDF for Catalog…**: the frame front and both temples on
   one landscape sheet with the design's name — true size when it fits.
-  Paper size, line weight, caption font, and a vertical offset (for a
-  binding margin) live in *Preferences ▸ Print & PDF*.
+  Paper size, the frame style, line weight, caption font, and a vertical
+  offset (for a binding margin) live in *Preferences ▸ Print & PDF*. Once a
+  catalog folder is chosen (*File → Catalog…*, below), the dialog starts in
+  it: a page saved there is in the catalog.
+  - **Frame** (same preferences page) sets how the front and temples are
+    drawn. **Filled**, the default: each workspace's own Frame Fill where it
+    is on, color or material swatch, and the color beside the list where it
+    is off, so every page is filled whether or not the design was ever given
+    a fill. **Hatched**: fine diagonal lines in the frame's shape, under its
+    outline; it uses little ink and sits well beside a drawing. **Line
+    only**: the outlines alone, which is the cutting-room sheet and was the
+    page before 2.3.2. The Inlay Fill and the Lens Fill print as each
+    workspace shows them, except under *Line only*. A workspace whose
+    outline does not close has no shape to fill or hatch and prints its
+    line work. The fill and the hatching follow the page's own layers, as
+    the line work does: a page set to print no OUTLINE (*Front layers*,
+    *Temple layers*) is not filled, and an OUTLINE hidden on the canvas is
+    filled all the same, since the page prints it.
+  - Under *Filled*, the line work inside the frame (components, sculpts,
+    inlays, drill holes, engraving) is drawn in the paper's color over a
+    dark fill and in ink over a light one, whichever reads; the outline and
+    the lenses stay in ink. *Hatched* and *Line only* draw it all in ink.
+  - The caption is drawn in **Noto Sans**, the face GuildDraw ships, so it
+    is the same on every computer; choose another under *Caption font*. A
+    character your face lacks, the boxing square of `52□18` for one, is
+    taken from the shipped faces. A preferences file from before 2.3.2
+    whose caption font is Courier New, the old default, takes Noto Sans;
+    choose Courier New again if you want it.
+- **File → Catalog…** keeps a catalog as a folder of PDFs and makes one PDF
+  of it.
+  - **Folder**: *Choose…* points the catalog at a folder. Every PDF in it is
+    a page; subfolders are left alone. *Open Folder* shows it in your file
+    manager.
+  - **The pages** are listed with their page count and paper size, in the
+    order they will be bound: by name at first, numbers read as numbers
+    (`2 Brigid` before `10 Aaron`). Untick a page to leave it out; drag a
+    page to move it. Once you have dragged pages, new PDFs join at the end;
+    *Sort by Name* puts the list back in name order. The folder is read
+    again whenever you come back to the window, after adding or removing
+    PDFs in your file manager; *Refresh* reads it on a click. A PDF that
+    cannot be read is marked and left out, with the reason: a PDF locked
+    with a password, or protected by encryption GuildDraw cannot open, says
+    so (save a copy without the protection). A page you left out stays out
+    while its file is away or cannot be read, and is still unticked when it
+    comes back. The order, the pages left out and the export's file name
+    are kept in your preferences, for each folder its own: choose another
+    folder and come back, and each is as you left it. GuildDraw writes
+    nothing into the folder but PDFs. The window scrolls on a small screen,
+    with its buttons always in view.
+  - **Add Current Design** writes the open design's catalog page into the
+    folder as `<design name>.pdf`, with the settings of *Preferences ▸ Print
+    & PDF*; it asks before replacing a page already there. Save the design
+    first: its file name is the page's caption. *File → Add This Design to
+    the Catalog* does the same from the main window, in one step.
+  - **Cover and Back**: leave your own `cover.pdf` and `back.pdf` in the
+    folder, made in any program, or have GuildDraw draw them. *Generate*
+    draws the cover from the **Title** and **Subtitle**, under the Guild
+    seal, and the back from the **Back line**, on the catalog page's paper.
+    **Colors** are the interface's own two schemes: *Dark*, a gray ground
+    with yellow lettering, or *Light*, the reverse. *Generate* asks before
+    it replaces a cover or back already in the folder, one you put there
+    since the window was opened included. The covers are never listed as
+    pages. A second cover under another case, `Cover.PDF` beside
+    `cover.pdf`, is named under the list and not bound; `cover.pdf` is the
+    one bound, on every system.
+  - **Export Catalog…** writes one PDF: the cover, the ticked pages in the
+    order shown, the back. It offers a name beside the folder, not in it,
+    made from the title less any character a file name cannot hold. It
+    reads the folder again first, and a folder moved or deleted meanwhile
+    is reported, not exported. A catalog saved into its own folder is recognized and never bound into
+    the next one. The export refuses a name that is one of the catalog's
+    own pages, ticked or not, or its cover or back, and in the catalog
+    folder the names `cover.pdf` and `back.pdf`: saved under one of those,
+    the catalog would be bound into the next one as its own cover. **Fit
+    pages of another size onto the catalog's paper** (on by default) places
+    a page drawn on other paper, a letter-size cover for one, on the catalog
+    page's paper, centered and whole; its gradients and material swatches
+    are scaled with it, and a web address on it still answers a click
+    (comments and form fields on a fitted page are left behind). Off, every
+    page keeps its own size and everything on it. A file that cannot be
+    read is named in the summary and left out, and the rest are written. A
+    long summary names the first five files of each kind and how many more;
+    *Show Details…* lists them all.
 - **File → Export → Catalog PDFs for a Folder…**: pick a folder of designs,
-  and every `.gdraw` at its top (subfolders are left alone) gets the Frame
-  Fill switched on in the front and both temples at the color and opacity
-  you choose, saved back when that changed anything (the originals that
-  change are copied to `_backup/<timestamp>/` in the folder first), and a
-  catalog PDF written to `catalog/` beside them, or to a folder you pick,
-  with your PDF preferences and the fill included. A progress window shows
-  one line per design; a design that does not open cleanly, or whose outline
-  does not close, is reported and left as it was. *Report only* shows what
-  would change without writing anything (and leaves saving off). Saving the
-  fill into the files is off until you tick it. The box for the Ghost
-  switches off a mirror left on in a temple tab drawn as a half, which would
-  print its mirrored other half. The summary says how many PDFs went where,
-  with an **Open Folder** button. With the Inlay Fill box ticked, the run also turns the Inlay Fill
-  on, at its own color and opacity, on every tab with a closed `INLAY` seat;
-  otherwise each design's Inlay Fill stays as it is. The design open in
-  GuildDraw is untouched: the run happens in a second window that is never
-  shown. The same run is available from the
-  command line as `scripts/batch_catalog.py`.
-  - **Print frame, inlay and lens fills** (same preferences page, off by
-    default) lays those overlays under the line work, per workspace, exactly
-    as that workspace shows them: the material swatch or tint in the frame
-    profile, the inlay fill in each seat, and the gradient in each aperture. Off is the cutting-room sheet; on is
-    the showroom page. A workspace with its fill switched off, or whose
-    outline doesn't close, prints line work only.
+  and every `.gdraw` at its top (subfolders are left alone) gets a catalog
+  PDF, written to the catalog folder once one is chosen, else to `catalog/`
+  beside the designs, or to a folder you pick; a folder you picked is
+  remembered, and the catalog folder is followed when you choose another.
+  A design named `cover` or `back` has no page written, since its PDF
+  would be taken for the catalog's cover or back; it is named in the
+  report. The pages are drawn in the
+  frame style of *Preferences ▸ Print & PDF*, which the window names; under
+  *Filled* every page is filled without a change to any design. A progress
+  window shows one line per design; a design that does not open cleanly is
+  reported and left as it was, and one whose outline does not close prints
+  its line work and is noted. *Report only* shows what would happen without
+  writing anything. The box for the Ghost switches off a mirror left on in
+  a temple tab drawn as a half, which would print its mirrored other half.
+  The summary says how many PDFs went where, with an **Open Folder** button.
+  The design open in GuildDraw is untouched: the run happens in a second
+  window that is never shown.
+  - **Frame Fill ▸ Set** also switches the Frame Fill on in the front and
+    both temples of every design, at the color and opacity beside it; with
+    **Inlay Fill ▸ Set**, the Inlay Fill too, on every tab with a closed
+    `INLAY` seat. Both are off until you tick them, and neither is needed
+    for filled pages. **Save the fills into the files** writes them back
+    when that changed anything; the originals that change are copied to
+    `_backup/<timestamp>/` in the folder first. A design whose outline does
+    not close cannot take a Frame Fill; it is reported and left as it was.
+  - The same run is available from the command line as
+    `scripts/batch_catalog.py`, which sets the fill as it always has and
+    draws the pages *Filled* unless `--style` names another.
 - **File → Export → PNG…** renders at a chosen print resolution
   (150–1200 dpi), cropped to the drawing, without the selection's highlight
   or handles. The file records its resolution, so it prints at true size;

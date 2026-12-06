@@ -8,17 +8,22 @@ nothing else.
 Built with Python + PySide6 (Qt 6). Scene units are true millimeters (1 scene
 unit = 1 mm) end to end: what you draw is what gets cut.
 
-**Status: v2.3.1 — stable.** All drafting features are complete and tested,
+**Status: v2.3.2 — stable.** All drafting features are complete and tested,
 and the full hardware round-trip is proven: physical frames have been cut on
-GuildModel from GuildDraw-exported DXF. The 2.3.1 update is about the mouse
-wheel and about looking the same everywhere: the wheel scrolls the Properties
-panel and Preferences and changes no value it passes over, not even a field
-left with focus; click a number field or a slider and a blue outline shows
-the wheel is its own, and Preferences can put a delay between the two. GuildDraw now draws the
+GuildModel from GuildDraw-exported DXF. The 2.3.2 update makes a catalog of
+your designs: *File ▸ Catalog…* keeps a folder of catalog pages, draws a
+cover and a back with the Guild seal or takes your own, and exports the whole
+as one PDF; the catalog page itself is filled or hatched now and no longer a
+page of bare outlines; and the two temples' stock blanks are linked, so a
+size set on one is the other's. The same release is about the mouse wheel and
+about looking the same everywhere: the wheel scrolls the Properties panel and
+Preferences and changes no value it passes over, not even a field left with
+focus; click a number field or a slider and a blue outline shows the wheel is
+its own, and Preferences can put a delay between the two. GuildDraw draws the
 same controls in the same colors on Windows, macOS and Linux, as GuildModel
 2.3.2 does, in a typeface that ships with the program; and it can tell you
 when your copy is old, without ever connecting to the internet (see *New in
-2.3.1*). The 2.3
+2.3.2*). The 2.3
 round shows the frame after
 the press: **View Formed** draws the front head-on as forming will leave it
 and the temple with its tip bend, a **Forming** group sets the base curve,
@@ -82,6 +87,9 @@ files (see *New in 1.0*).
   lens tint overlay with a two-color vertical gradient and a BPI tint color
   reference, print/PDF at exact 1:1 scale with a 100 mm verification ruler
   for paper test-fits.
+- **A catalog**: each design's catalog page, filled or hatched, in a folder
+  you manage from *File ▸ Catalog…*, with a cover and a back, exported as one
+  PDF.
 - **Cutting templates**: *Print Front + Temples* lays the frame front and both
   temples out at true size on US Letter, Legal, Tabloid, A3, A4, A5 or Half
   Letter, as vectors with a tick-marked ruler on every page — print, glue to
@@ -90,10 +98,136 @@ files (see *New in 1.0*).
   flattened), strict layer vocabulary, per-workspace validation, and batch
   export of all four workspaces in one go.
 
-## New in 2.3.1
+## New in 2.3.2
 
-GuildDraw 2.3.1 ships beside GuildModel 2.3.2. Both follow one rule for the
-mouse wheel, and both now look the same on Windows, macOS and Linux.
+GuildDraw 2.3.2 ships beside GuildModel 2.3.2. It follows 2.3.0 directly:
+2.3.1 was prepared and not published, and everything it held is here.
+
+**A catalog of your designs**
+
+- **File ▸ Catalog…** keeps a catalog as a folder of PDFs. Point it at a
+  folder; every PDF there is a page. The pages are listed in the order they
+  will be bound, by name at first; untick one to leave it out, drag one to
+  move it. *Add Current Design* writes the open design's catalog page into
+  the folder in one step, and so does *File ▸ Add This Design to the
+  Catalog*; *Export ▸ PDF for Catalog…* starts in the folder. The order,
+  the pages left out and the export's name are kept in your preferences,
+  each folder's its own, so the folder holds nothing but PDFs. A page left
+  out stays out while its file is away or cannot be read. A PDF locked with
+  a password, or protected by encryption GuildDraw cannot open, is named as
+  such. A second cover under another case, `Cover.PDF` beside `cover.pdf`,
+  is named; `cover.pdf` is the one bound, on every system.
+- **A cover and a back.** Leave your own `cover.pdf` and `back.pdf` in the
+  folder, or have GuildDraw draw them: the Guild seal over a title and a
+  subtitle on the cover, the seal and one line on the back, on the catalog
+  page's own paper. They come in the interface's two schemes: a gray ground
+  with yellow lettering, or the reverse.
+- **Export Catalog…** writes one PDF: the cover, the pages in order, the
+  back. A page on other paper, a letter-size cover for one, is fitted onto
+  the catalog's paper, centered and whole; its gradients and material
+  swatches are scaled with it, and a web address on it still answers a
+  click. A PDF that cannot be read is named and left out; the rest are
+  written. A catalog saved into its own folder is recognized and never
+  becomes a page of the next one. The export refuses a name that is one of
+  the catalog's own pages, ticked or not, or its cover or back, and in the
+  catalog folder the names `cover.pdf` and `back.pdf`; a page or a cover is
+  written beside its place and moved there whole. A long summary names five
+  files of each kind and lists the rest under *Show Details…*.
+- **The catalog page is filled, or hatched.** *Preferences ▸ Print & PDF ▸
+  Frame* sets how the front and temples are drawn. *Filled*, the default,
+  prints each workspace's own Frame Fill where it is on, color or material
+  swatch, and a fill color of the catalog's where it is off, so every page is
+  filled. *Hatched* draws fine diagonal lines in the frame's shape. *Line
+  only* is the page as it was: outlines alone, for the cutting room. The
+  page used to be outlines unless a box was ticked; a preferences file from
+  before takes *Filled*, whichever way that box stood. The fill follows the
+  page's own layers, as the line work does. Under *Filled* the line work
+  inside the frame (components, sculpts, inlays, drill holes, engraving) is
+  drawn in the paper's color over a dark fill and in ink over a light one.
+- **The caption is the same on every computer.** It is drawn in Noto Sans,
+  which ships with the program; the default was Courier New, which a Linux
+  computer does not have. A font you chose is kept, and a character it lacks
+  is taken from the shipped faces. A preferences file from before whose
+  caption font is Courier New takes Noto Sans: Courier New was the default,
+  and it is taken as the default, not as a choice.
+- **Catalog PDFs for a Folder** draws its pages in the same frame style and
+  no longer has to write a Frame Fill into every design to get filled pages;
+  setting one is a box to tick. Its PDFs go to the catalog folder once one
+  is chosen. A design named `cover` or `back` has no page written, since
+  its PDF would be taken for the catalog's cover or back.
+- ***Print the scale* prints again.** The note at the lower left of the
+  catalog page was missing from every PDF: its box was sized in the
+  printer's dots, 0.4 mm high at a PDF's resolution. It is sized in
+  millimeters now.
+- The catalog's pages are combined by **pypdf**, a pure-Python library with
+  no dependencies of its own. Nothing in it connects to a network, and
+  GuildDraw runs it with its one call to an outside program (a JBIG2
+  decoder, where a computer has one) switched off; tests hold both, and the
+  [IT notes](docs/IT-NOTES.md) list it.
+
+**Quicker, and it says when it is working**
+
+- **Preferences ▸ OK** applied the whole look again at every OK, changed or
+  not, and Qt restyled every control: most of a second with the window
+  still. The look is applied only when it differs; an OK that changes
+  nothing about it takes about a tenth of a second.
+- **A design opens with each fill built once.** Opening a design over one
+  with its Frame Fill on computed the fill 25 times, against a scene half
+  loaded; now once for each tab. *Catalog PDFs for a Folder* does a third of
+  the fill work it did.
+- **The Layers panel** wrapped the same tooltips again at every change, undo
+  and tab switch; they are wrapped once, and the panel is rebuilt in a
+  quarter of the time.
+- **The Offset and Rebuild fit a dense curve several times faster.** The
+  fitting engine worked one point at a time; its inner loops now work on
+  whole arrays. An Offset of a 400-node trace takes 0.12 s instead of
+  0.76 s, and one of 1,600 nodes 0.45 s instead of 3.1 s. On 1,466 fits from
+  the test designs and lens traces, every curve came out with the same
+  nodes in the same places.
+- **View Formed bends only the curve that moves.** A drag on an engraved
+  temple of 380 curves bent every curve again at each step: 66 ms a step,
+  22 ms now. A drag that changes the bend itself, the temple's tip, still
+  bends them all.
+- **Undo keeps each step in a fifth of the memory.** A step was a copy of the
+  whole tab; with an engraving study on a temple, 42 ms and 1.6 MB a step,
+  157 MB at the limit of 100. Now 5 ms and 0.33 MB, 33 MB at the limit.
+- **An outline in many loose pieces is checked at once, a stray piece
+  included:** the readiness check took 1.3 s after every edit at 2,000
+  pieces and 21 s at 8,000; now 0.05 s and 0.2 s, with the same findings.
+- **A wait cursor** shows while a real change of look is applied, while
+  *Export Catalog…* binds its pages, and while the Offset of a dense curve
+  is worked out.
+
+**The temples' blanks, linked**
+
+- On a temple tab the **Stock Blank** section carries a chain switch, *Both
+  temples: Linked*. While it is on, a width or height set on Temple R is
+  Temple L's too, and the reverse. Unlinked, each temple keeps its own;
+  linking again gives the other temple the size of the tab you are on, and
+  the status bar says so. Linked from an empty temple's tab, the empty one
+  takes the drawn one's size.
+- A new design starts linked, and the link is saved with the design. A design
+  whose two temple blanks differ opens unlinked, so opening a file changes
+  nothing in it; a temple opened from an SVG beside an empty one starts
+  linked only if the two blanks agree. GuildModel's temples have had a link
+  of the same kind since 2.3.
+
+**Import**
+
+- **A dense polyline in a DXF is offered as a spline.** The import asks once
+  for the file whether to fit a straight polyline of 200 vertices or more;
+  a fitted curve keeps every vertex within 0.01 mm, and a 2,000-vertex lens
+  that dragged at 37 frames a second drags at about 175.
+- **A logo whose filled shapes overlap is named at import.** GuildModel
+  carves a temple's ENGRAVING even-odd, so it cuts nothing where two filled
+  shapes overlap or one lies inside another drawn the same way round; an
+  SVG paints both as ink. *File ▸ Import ▸ SVG…* says how much of the
+  logo's ink that is. The curves come in as drawn.
+
+**The mouse wheel, and one look on every platform**
+
+Both programs follow one rule for the mouse wheel, and both look the same on
+Windows, macOS and Linux.
 
 - **The mouse wheel scrolls; it does not change a value it passes over.**
   Over the Properties panel and in Preferences, a number field, a slider or a
@@ -118,7 +252,7 @@ mouse wheel, and both now look the same on Windows, macOS and Linux.
 - **A drop-down list is never changed by the wheel;** its open list scrolls.
 - **Number fields have their margins back.** 2.3.0 was built with Qt 6.11.3,
   which lays out a stylesheet's number field wrongly: on Windows and macOS a
-  number ran from the edge of its field into the arrow buttons. 2.3.1 is
+  number ran from the edge of its field into the arrow buttons. 2.3.2 is
   built with Qt 6.11.2 again, as every release before 2.3.0 was;
   `requirements.txt` pins it, and `tests/test_spin_arrows.py` fails on a Qt
   that lays the field out that way.
@@ -740,7 +874,7 @@ Or **build it yourself** on Windows, macOS, or Linux with the steps below.
 ## Install & run (from source)
 
 Requires **Python 3.12+** (developed on 3.14) and Qt 6 support (Windows, Linux,
-or macOS). Three runtime dependencies: PySide6, ezdxf, shapely.
+or macOS). Four runtime dependencies: PySide6, ezdxf, shapely, pypdf.
 
 **Check your interpreter first** — the dependencies install happily on older
 Pythons, and the app only fails later, at startup:
@@ -904,3 +1038,7 @@ unmodified: **Noto Sans** (Copyright 2022 The Noto Project Authors, SIL Open
 Font License 1.1) and, for symbols, **DejaVu Sans** (Copyright 2003
 Bitstream, Inc.; DejaVu changes in the public domain). Their license texts
 are beside them in `framedraft/resources/fonts/`.
+
+The packaged builds carry **pypdf** (Copyright 2006-2008 Mathieu Fenniak and
+contributors, BSD 3-Clause License), which combines the catalog's PDFs; its
+license text is in `framedraft/resources/licenses/`.
