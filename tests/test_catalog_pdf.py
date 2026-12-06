@@ -578,7 +578,10 @@ def test_the_caption_is_the_same_size_on_an_image_as_on_paper():
     rows = [y for y in band for x in range(img.width() // 2, img.width(), 2)
             if img.pixelColor(x, y) != QColor("#ffffff")]
     cap_height_px = max(rows) - min(rows)
-    assert 2.4 * ppm < cap_height_px < 4.5 * ppm     # capitals of a 12 pt line
+    # Capitals of a 12 pt line, by the face drawn: 2.4 mm in Windows's own
+    # Courier New (14 px, 2026-12-06), 2.8 in Liberation Mono, Linux's stand-in
+    # for it, 3.0 in Noto Sans. At half size, the fault this holds, under 1.6.
+    assert 2.0 * ppm < cap_height_px < 4.5 * ppm
 
 
 # ----------------------------------------------------- preferences from before
